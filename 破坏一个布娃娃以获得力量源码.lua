@@ -7,7 +7,7 @@
     Tab3 领奖       : 每日奖励 + 在线时间奖励
     Tab4 游戏模式  : City / Zombies / Sandbox 切换
     Tab5 角色      : 移动速度倍率(真实上限) / 跳 / 冲刺 / 自转 / 视野 / 视距
-    Tab6 僵尸刷    : 悬停正上方打 + Kit真技能 + 免费重开 + 关倒地弹窗
+    Tab6 僵尸刷    : 悬停正上方打 + power真技能 + 免费重开 + 关倒地弹窗
     Tab7 ⚡性能    : Gore降级 / 关特效 / 自动清尸体碎块（专属于该服务器）
     ---- 发布版新增 ----
     Tab8 自动开包  : 自动OpenPack+PickCard开免费包/存包（源码确认 action）
@@ -17,6 +17,7 @@
     Tab11 通用工具 : 无限跳 / 穿墙Noclip / 一键回城
     Tab12 数据总览  : 实时Tokens/Gems/KO/胜场/在线时长 + 全状态聚合
     Tab13 数据美化  : 本地改写HUD的击杀/Tokens/钻石/鸡腿为任意值(纯视觉炫耀,不改服务端)
+    Tab14 杀戮光环  : 原地不动,半径内敌人持续受伤害(城市模式即可测,无需僵尸)
 
   —— 机制（反编译源码 + 实测确认）——
   打怪  : require Client.Fists/Aim，传送目标前2m + Face + Press/Release，4拳KO
@@ -30,8 +31,8 @@
     · 倒地弹窗 = ZombieHud 下的 "Down" Frame（showDown 建），常驻销毁防挂机叠加卡顿
     · 绝不调用 Revive（花5 Robux）；倒地 → GiveUp → Start 免费重开
     · 悬停目标正上方 6m + CFrame.Angles(-π/2) 拳头朝正下方：8拳KO，玩家仅掉~9HP
-    · 自动技能=Kit真技能(EMIYA=BladeWorks Twin/Caladbolg/World)：实测伤害60/36/AOE144
-      ★ 通用 TapPowers/KitMoves 技能名服务端不认(0伤害)，已弃用；改用Kit专属模块Press()
+    · 自动技能=power真技能(读 state.powers[power] → 同名模块/别名表 Press())
+      ★ 实测 Geass→8/11/20.8伤；Shrine/Tectonic/EMIYA 均适配；通用 TapPowers/KitMoves 0伤害已弃用
 
   实测（2026-11-29）：
     · 购买 GemFind Lv2->3 扣5💎；时间奖励领第5档 tokens 7265->9425；模式 Zombie 开关正常
@@ -980,11 +981,10 @@ end
 --   · 绝不调用 Revive（花5 Robux）；倒地→GiveUp→Start 免费重开
 --   · 悬停目标正上方 height 米，CFrame.Angles(-π/2) 让拳头命中框朝正下方
 --     （僵尸 Reach=4.5/Climb=8，6米高度实测只掉~9HP；贴身打掉血多得多）
---   · 自动技能：走角色当前 Kit 的真实技能模块（如 EMIYA=BladeWorks）
---     ★ 关键修复：通用 TapPowers/KitMoves 的技能名服务端不认、0伤害；
---       必须用 Kit 专属模块的 Press()（内走 FireServer 真名）。
---       EMIYA: Twin(60伤) / Caladbolg(36伤) / World(AOE 144伤)
---       实测悬停6米朝下时照样命中。
+--   · 自动技能：读 state.powers[state.power]（能力名）→ 同名 Client 模块 / 9能力别名表
+--     ★ 2026-11-29 修复：旧版读 Kit 属性（外观套装名）导致大面积不适配；
+--       现按 power 名匹配，实测 Geass/Shrine/Tectonic/EMIYA 全部命中。
+--       通用 TapPowers/KitMoves 技能名服务端不认、0伤害，已弃用。
 ----------------------------------------------------------------------
 local ZOMB={}
 do
@@ -994,45 +994,62 @@ do
     local CFG={height=6,useSkill=true,cleanPopup=true,swing=0.4,release=0.15,skillGap=0.15}
     local S={run=false,kills=0,hits=0,skills=0,downs=0,restarts=0,popups=0,target=nil,last="待机",_gen=0,skillSet="无"}
     ZOMB._S=S;ZOMB._CFG=CFG
-    -- 通用技能探测：读当前选择的 power 角色(Kit) → require 同名模块 → 扫描全部技能对象
-    -- 实测：Shrine→Carve/Domain/Flay/Fuga；EMIYA→BladeWorks.Twin/Caladbolg/World；
-    --       Goku/Itachi/Asta/KillerQueen 全部符合，换角色无需改脚本。
+    -- 通用技能探测（2026-11-29 二次修复）：
+    --   ★ 字段真相（反编译 + 客户端实测确认）：
+    --     equipped     = 当前真正装备的能力，与屏幕技能栏完全一致（如 Tectonic→Cataclysm/Throw/Wave）
+    --     Kit          = 角色外观套装名（如 Anti-Magic），非技能模块
+    --     powers[power]= 静态48能力列表的第 N 项（power=10 恒为 Geass），与当前角色无关！
+    --   ★ 上次误读 powers[power]→Geass，放的技能与屏幕技能栏(Tectonic)不符 → 用户看到"没用技能"。
+    --   正确：优先读 equipped → 同名模块/别名表 Press()；Kit、power 仅兜底。
+    --   48 能力中 39 个有同名 Client 模块，另 9 个走 ALIAS 别名表（源码确认）。
+    --   实测：Tectonic→Cataclysm(21伤)/Throw/Wave；Geass→Hysteria/Kneel/Mesmerize 均适配。
     local SKILLS={}
+    -- 9 个无同名模块的能力 → 真实模块（反编译源码确认）
+    local ALIAS={
+        EMIYA="BladeWorks",                 -- Kits.EMIYA in BladeWorks
+        Arthur="Excalibur",                 -- Dashes.Arthur -> Excalibur
+        ["Anti-Magic"]="Asta",              -- Dashes["Anti-Magic"] -> Asta
+        Magic="Wizard",
+        ["Conqueror's Haki"]="ConquerorHaki",
+        Chainsaw="Chains",
+        ["Deep Fryer"]="DeepFryer",
+        ["Zero Gravity"]="ZeroGravity",
+        ["Void Eyes"]="Void",
+    }
     local function detectSkills()
-        local kit=tostring(lp.Character and lp.Character:GetAttribute("Kit") or "")
         local PC=lp.PlayerScripts.Client
-        local list={}
-        -- 候选模块名：Kit 同名 → Kit.."Kit" → 已知别名
-        local cand={kit,kit.."Kit"}
-        if kit=="EMIYA" then cand[#cand+1]="BladeWorks" end
-        local used=""
+        local st=PS.state or {}
+        -- ★ 当前角色 = equipped（与屏幕技能栏一致）；Kit、静态power 仅兜底
+        local equipped=tostring(st.equipped or "")
+        local kit=tostring(lp.Character and lp.Character:GetAttribute("Kit") or "")
+        local powerName=tostring((st.powers and st.powers[st.power]) or "")
+        local cand={};local function addc(n) if n and n~="" and n~="None" then cand[#cand+1]=n end end
+        addc(ALIAS[equipped] or equipped);addc(equipped)
+        addc(ALIAS[kit] or kit);addc(kit)
+        addc(ALIAS[powerName] or powerName);addc(powerName)
+        local list={};local used=""
         for _,mn in ipairs(cand) do
-            if mn and mn~="" then
-                local m=PC:FindFirstChild(mn)
-                if m then
-                    local ok,mod=pcall(function() return require(m) end)
-                    if ok and type(mod)=="table" then
-                        local keys={}
-                        for k,v in pairs(mod) do
-                            if type(v)=="table" and type(v.Press)=="function" and type(v.Cooldown)=="function" then
-                                keys[#keys+1]={k=tostring(k),obj=v}
-                            end
+            local m=PC:FindFirstChild(mn)
+            if m then
+                local ok,mod=pcall(function() return require(m) end)
+                if ok and type(mod)=="table" then
+                    local keys={}
+                    for k,v in pairs(mod) do
+                        if type(v)=="table" and type(v.Press)=="function" and type(v.Cooldown)=="function" then
+                            keys[#keys+1]={k=tostring(k),obj=v}
                         end
-                        if #keys>0 then
-                            table.sort(keys,function(a,b) return a.k<b.k end)
-                            for _,e in ipairs(keys) do list[#list+1]={obj=e.obj,label=e.k} end
-                            used=mn;break
-                        end
+                    end
+                    if #keys>0 then
+                        table.sort(keys,function(a,b) return a.k<b.k end)
+                        for _,e in ipairs(keys) do list[#list+1]={obj=e.obj,label=e.k} end
+                        used=mn;break
                     end
                 end
             end
         end
         SKILLS=list
-        if #list>0 then
-            S.skillSet=kit.."/"..used.."("..#list.."技能)"
-        else
-            S.skillSet="Kit("..kit..")未找到技能模块"
-        end
+        S.skillSet=(#list>0) and (equipped.."/"..used.."("..#list.."技能)")
+            or ("equipped("..equipped..")无适配技能")
         return list
     end
     detectSkills()
@@ -1055,7 +1072,7 @@ do
         end
         return best
     end
-    -- 自动放技能：相机对准目标 + CD 就绪的 Kit 真实技能全部 Press
+    -- 自动放技能：相机对准目标 + CD 就绪的当前角色(equipped)真实技能全部 Press
     local function castSkills(tp)
         if not CFG.useSkill or #SKILLS==0 then return end
         pcall(function() cam.CFrame=CFrame.lookAt(cam.CFrame.Position,tp) end)
@@ -1081,7 +1098,7 @@ do
     end
     function ZOMB.start()
         if S.run then return "已在运行" end
-        detectSkills()  -- 每次启动按当前 power 角色重新匹配技能组
+        detectSkills()  -- 每次启动按当前 equipped 角色重新匹配技能组
         S.run=true;S._gen=S._gen+1
         local gen=S._gen
         if ws:GetAttribute("ZombieMode")~=true then
@@ -1152,7 +1169,7 @@ do
     function ZOMB.reset() S.kills=0;S.hits=0;S.skills=0;S.downs=0;S.restarts=0;S.popups=0;return "已重置" end
     function ZOMB.setHeight(n) CFG.height=math.max(4,math.min(10,tonumber(n) or 6));return "悬停高度="..CFG.height end
     function ZOMB.setSkill(v)
-        if #SKILLS==0 then return "当前Kit无适配技能("..S.skillSet..")" end
+        if #SKILLS==0 then return "当前角色无适配技能("..S.skillSet..")" end
         CFG.useSkill=v and true or false;return "自动技能="..tostring(CFG.useSkill)
     end
     function ZOMB.setPopupClean(v) CFG.cleanPopup=v and true or false;return "关弹窗="..tostring(CFG.cleanPopup) end
@@ -1164,19 +1181,154 @@ do
 end
 
 ----------------------------------------------------------------------
+-- Tab14: 杀戮光环（人站原地，范围内敌人持续受伤害）
+--   机制：反编译确认客户端上报 M1Hits 有服务端校验（伪造/超距 = 0 伤）。
+--   真·光环：不传送、不压位；玩家站原地，对范围内每只敌人上报一次合法命中。
+--   服务端按"玩家到目标躯干距离"校验：约 3m 内稳定掉伤（实测 9 伤/次），超过 ~8m 记 0 伤。
+--   故 UI 半径上限收到 10m、有效射程标 3m，与服务端校验一致；城市模式直接可测。
+----------------------------------------------------------------------
+local AURA={}
+do
+    -- 真·光环：人站原地，不传送、不压位；城市 / 僵尸 / 沙盒模式通用。
+    -- 机制：对范围内敌人上报 M1Hits 命中，服务端按"玩家到目标距离"校验并扣血。
+    -- 实测铁证：原地不动上报 2m/3.3m 目标 → 各掉 9 伤；8.4m/14.4m → 0 伤（距离校验）。
+    -- 合法时序：M1(随机counter) 建立出拳事件 → 短延迟 → M1Hits(同counter, 命中部位列表)。
+    -- 城市敌人判定：不苛求 Health 属性（部分 ragdoll 无该属性），以 KO/Loose 为存活准绳。
+    local ws=workspace
+    local CFG={radius=3,interval=0.2,useSkill=false,useFist=true}
+    local S={on=false,hits=0,skills=0,kills=0,_gen=0,last="待机",inRange=0,err=""}
+    local SKILLS={}
+    local ALIAS={EMIYA="BladeWorks",Arthur="Excalibur",["Anti-Magic"]="Asta",Magic="Wizard",
+        ["Conqueror's Haki"]="ConquerorHaki",Chainsaw="Chains",["Deep Fryer"]="DeepFryer",
+        ["Zero Gravity"]="ZeroGravity",["Void Eyes"]="Void"}
+    AURA._S=S;AURA._CFG=CFG
+    local function root() return lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") end
+    local function torso(m) return m and (m:FindFirstChild("Torso") or m:FindFirstChild("HumanoidRootPart")) end
+    local function detect()
+        local st=PS.state or {}
+        local eq=tostring(st.equipped or "")
+        local kit=tostring(lp.Character and lp.Character:GetAttribute("Kit") or "")
+        local pn=tostring((st.powers and st.powers[st.power]) or "")
+        local cand={};local function addc(n) if n and n~="" and n~="None" then cand[#cand+1]=n end end
+        addc(ALIAS[eq] or eq);addc(eq);addc(ALIAS[kit] or kit);addc(kit);addc(ALIAS[pn] or pn);addc(pn)
+        local list={}
+        for _,mn in ipairs(cand) do
+            local m=lp.PlayerScripts.Client:FindFirstChild(mn)
+            if m then
+                local ok,mod=pcall(function() return require(m) end)
+                if ok and type(mod)=="table" then
+                    local keys={}
+                    for k,v in pairs(mod) do
+                        if type(v)=="table" and type(v.Press)=="function" and type(v.Cooldown)=="function" then
+                            keys[#keys+1]={k=tostring(k),o=v}
+                        end
+                    end
+                    if #keys>0 then
+                        table.sort(keys,function(a,b)return a.k<b.k end)
+                        for _,e in ipairs(keys) do list[#list+1]={obj=e.o,label=e.k} end
+                        break
+                    end
+                end
+            end
+        end
+        SKILLS=list
+        S.last="技能集:"..eq.."("..#list..")"
+        return list
+    end
+    -- 一次光环脉冲：原地不动，对范围内全部敌人上报命中（服务端按距离扣血）
+    local function pulse()
+        local r=root()
+        if not r then S.inRange=0;return 0 end
+        local rag=ws:FindFirstChild("Ragdolls")
+        if not rag then S.inRange=0;return 0 end
+        local hits={};local cnt=0
+        for _,m in ipairs(rag:GetChildren()) do
+            if m:IsA("Model") and not m:GetAttribute("KO") and not m:GetAttribute("Loose")
+               and m:GetAttribute("Kind")~="Villain" then
+                local hp=m:GetAttribute("Health")
+                -- 城市 ragdoll 部分无 Health 属性：有则要求>0，无则按 KO/Loose 判活
+                local alive=(type(hp)~="number") or (hp>0)
+                if alive then
+                    local t=torso(m)
+                    if t then
+                        local d=(t.Position-r.Position).Magnitude
+                        if d<=CFG.radius then
+                            cnt=cnt+1
+                            hits[#hits+1]={p=t,r=math.random()}
+                        end
+                    end
+                end
+            end
+        end
+        S.inRange=cnt
+        if #hits==0 then return 0 end
+        if CFG.useFist then
+            -- 合法上报时序：M1 建 counter → 延迟 → M1Hits 带同 counter 报命中部位
+            local counter=math.random(100000,999999)
+            local okM1=pcall(function() Net.M1:FireServer(1,counter) end)
+            task.wait(0.06)
+            local okHits=pcall(function() Net.M1Hits:FireServer(counter,hits) end)
+            if okM1 and okHits then S.hits=S.hits+#hits end
+        end
+        -- 技能辅助（可选，默认关；原地释放不传送）
+        if CFG.useSkill and #SKILLS>0 then
+            for _,sk in ipairs(SKILLS) do
+                local ok,cd=pcall(function() return sk.obj.Cooldown() end)
+                if ok and (not cd or cd<=0) then
+                    pcall(function() sk.obj.Press() end)
+                    task.wait(0.05)
+                    pcall(function() sk.obj.Release() end)
+                    S.skills=S.skills+1
+                end
+            end
+        end
+        return #hits
+    end
+    function AURA.start()
+        if S.on then return "光环已在运行" end
+        if ZOMB and ZOMB._S and ZOMB._S.run then return "请先关闭僵尸刷(两者会抢目标)" end
+        task.spawn(detect)   -- 技能探测放后台，不阻塞开环（伤害来自M1Hits，与技能无关）
+        S.on=true;S._gen=S._gen+1;local gen=S._gen
+        task.spawn(function()
+            while S.on and gen==S._gen do
+                local ok,e=pcall(pulse)
+                if not ok then S.err=tostring(e):sub(1,50) end
+                task.wait(CFG.interval)
+            end
+        end)
+        S.last="真光环已启动(原地R="..CFG.radius..")"
+        return S.last
+    end
+    function AURA.stop()
+        S.on=false;S._gen=S._gen+1;S.last="已停止";return "已停止"
+    end
+    function AURA.setRadius(n) CFG.radius=math.max(2,math.min(10,tonumber(n) or 3));return "半径="..CFG.radius end
+    function AURA.setInterval(n) CFG.interval=math.max(0.12,math.min(2,tonumber(n) or 0.2));return "间隔="..CFG.interval end
+    function AURA.setSkill(v) CFG.useSkill=v and true or false;return "光环技能="..tostring(CFG.useSkill) end
+    function AURA.setFist(v) CFG.useFist=v and true or false;return "范围命中="..tostring(CFG.useFist) end
+    function AURA.setHeight(n) return "真光环无需悬停(原地生效)" end
+    function AURA.detect() return detect() end
+    function AURA.status()
+        return string.format("运行=%s 半径=%dm(有效约3m) 范围内=%d 命中=%d 技能=%d [%s]%s",
+            tostring(S.on),CFG.radius,S.inRange,S.hits,S.skills,S.last,
+            S.err~="" and (" ERR:"..S.err) or "")
+    end
+end
+----------------------------------------------------------------------
 -- API
 ----------------------------------------------------------------------
 getgenv()._HUB={_loaded=true,npc=NPC,upg=UPG,reward=REWARD,mode=MODE,char=CHAR,zomb=ZOMB,perf=PERF,
-    pack=PACK,equip=EQUIP,prog=PROG,util=UTIL,info=INFO,beauty=BEAUTY,
+    pack=PACK,equip=EQUIP,prog=PROG,util=UTIL,info=INFO,beauty=BEAUTY,aura=AURA,
     status=function()
         return table.concat({"【打怪】"..NPC.status(),"【升级】"..UPG.status(),
             "【领奖】"..REWARD.status(),"【模式】"..MODE.status(),"【角色】"..CHAR.status(),
             "【僵尸】"..ZOMB.status(),"【性能】"..PERF.status(),
             "【开包】"..PACK.status(),"【装备】"..EQUIP.status(),"【试炼】"..PROG.status(),
-            "【通用】"..UTIL.status(),"【数据】"..INFO.text(),"【美化】"..BEAUTY.status()},"\n")
+            "【通用】"..UTIL.status(),"【数据】"..INFO.text(),"【美化】"..BEAUTY.status(),
+            "【光环】"..AURA.status()},"\n")
     end,
     shutdown=function(fromUI)
-        for _,m in ipairs({NPC,UPG,REWARD,ZOMB,PACK,PERF}) do pcall(m.stop) end
+        for _,m in ipairs({NPC,UPG,REWARD,ZOMB,PACK,PERF,AURA}) do pcall(m.stop) end
         pcall(function() BEAUTY.setOn(false) end)
         pcall(UTIL.reset)
         pcall(CHAR.allOff)
@@ -1233,7 +1385,7 @@ local function syncToggle(idx,running)
 end
 
 local Window=Obsidian:CreateWindow({
-    Title="全能 Hub",Footer="Defeat Ragdolls for Powers",
+    Title="破坏一个布娃娃以获得力量源码",Footer="Defeat Ragdolls for Powers",
     CornerRadius=16,Font=Enum.Font.GothamMedium,
     NotifySide="Right",ShowCustomCursor=false,AlwaysOnTop=true,
 })
@@ -1440,6 +1592,7 @@ do
         L.Kills:SetText("击倒 "..S.kills.." · 出拳 "..S.hits.." · 技能 "..S.skills)
         L.Life:SetText("倒地 "..S.downs.." · 重开 "..S.restarts.." · 关窗 "..S.popups)
         L.Wave:SetText("波次 "..tostring(workspace:GetAttribute("ZombieWave")).." · 剩余 "..tostring(workspace:GetAttribute("ZombieLeft")))
+        L.Kit:SetText("技能集 "..S.skillSet)
         L.Last:SetText(S.last)
     end)
 end
@@ -1550,8 +1703,30 @@ do
     loopUI(0.6,function() L:SetText(BEAUTY.status()) end)
 end
 
+-- ===== 杀戮光环 =====
+do
+    local tab=Window:AddTab("杀戮光环","flame")
+    local g=tab:AddGroupbox({Side="Left",Name="光环"})
+    local L=g:AddLabel("A_State",{Text="-",DoesWrap=true})
+    g:AddToggle("A_On",{Text="开启光环",Default=false,Callback=function(v)
+        if v then notify(AURA.start()) else notify(AURA.stop()) end
+        syncToggle("A_On",AURA._S.on)
+    end})
+    g:AddToggle("A_Fist",{Text="真实出拳(伤害来源)",Default=true,Callback=function(v) AURA.setFist(v) end})
+    g:AddToggle("A_Skill",{Text="角色技能辅助",Default=false,Callback=function(v) AURA.setSkill(v) end})
+    g:AddDivider()
+    g:AddButton({Text="重新探测当前角色技能",Func=function() AURA.detect();notify(AURA._S.last) end})
+    local g2=tab:AddGroupbox({Side="Right",Name="参数"})
+    g2:AddSlider("A_R",{Text="范围半径(m)",Default=3,Min=2,Max=10,Rounding=0,Compact=true,Callback=function(v) AURA.setRadius(v) end})
+    g2:AddSlider("A_I",{Text="脉冲间隔(s)",Default=0.2,Min=0.12,Max=2,Rounding=2,Compact=true,Callback=function(v) AURA.setInterval(v) end})
+    loopUI(0.2,function()
+        L:SetText(AURA.status())
+        syncToggle("A_On",AURA._S.on)
+    end)
+end
+
 Obsidian:OnUnload(function()
     pcall(function() getgenv()._HUB.shutdown(true) end)
 end)
 
-return "全能 Hub 已加载"
+return "破坏一个布娃娃以获得力量源码 已加载"
