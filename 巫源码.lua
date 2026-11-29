@@ -23,6 +23,7 @@ local WuWhitelistNames = {
     "9191ccd",
     "GOTUXT",
     "magegg207",
+    "jojoak98kj",
 }
 
 local function WuIsWhitelisted()
@@ -6851,6 +6852,17 @@ SoloSection:AddButton({
 })
 
 SoloSection:AddButton({
+    Name = "破坏布娃娃获得力量",
+    Callback = function()
+        if getgenv().WuLoadRagdollPowers then
+            getgenv().WuLoadRagdollPowers()
+        else
+            Window:Notify({Title = "提示", Content = "破坏布娃娃获得力量 模块未就绪", Duration = 2})
+        end
+    end
+})
+
+SoloSection:AddButton({
     Name = "虫子进化",
     Callback = function()
         if getgenv().WuLoadBugEvolution then
@@ -7199,6 +7211,48 @@ task.spawn(function()
     WuShowKaijuPrompt(function()
         if getgenv().WuLoadBugEvolution then getgenv().WuLoadBugEvolution() end
     end, function() end, "是否加载虫子进化？")
+end)
+
+-------------------------------------------------
+-- 破坏一个布娃娃以获得力量（独立项目）：GitHub 加载 + 服务器检测
+-- 分享链: https://www.roblox.com/share?code=f5a9af3380e916488d02328f2d607f57&type=ExperienceDetails
+-------------------------------------------------
+getgenv().WuRagdollPowersURL = getgenv().WuRagdollPowersURL
+    or "https://raw.githubusercontent.com/Minions488/--script/refs/heads/main/%E7%A0%B4%E5%9D%8F%E4%B8%80%E4%B8%AA%E5%B8%83%E5%A8%83%E5%A8%83%E4%BB%A5%E8%8E%B7%E5%BE%97%E5%8A%9B%E9%87%8F%E6%BA%90%E7%A0%81.lua"
+
+getgenv().WuLoadRagdollPowers = function()
+    if getgenv().WuRagdollLoading then return end
+    getgenv().WuRagdollLoading = true
+    local ok, err = pcall(function()
+        local raw = game:HttpGet(getgenv().WuRagdollPowersURL)
+        assert(type(raw) == "string" and #raw > 100, "HttpGet 失败或内容过短")
+        assert(not raw:find("<!DOCTYPE html>", 1, true), "拿到的是网页不是脚本，请检查 raw 链接")
+        local fn, compileErr = loadstring(raw)
+        assert(fn, compileErr)
+        fn()
+    end)
+    getgenv().WuRagdollLoading = false
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "破坏布娃娃",
+            Text = ok and "已加载" or "加载失败",
+            Duration = ok and 3 or 5,
+        })
+    end)
+    if not ok then warn("[巫] 破坏布娃娃 加载失败:", err) end
+end
+
+task.spawn(function()
+    task.wait(1.0)
+    local RAGDOLL_ALLOWED = {
+        [136950293103590] = true, -- Defeat Ragdolls for Powers
+    }
+    if not RAGDOLL_ALLOWED[game.PlaceId] then return end
+    if getgenv().WuRagdollPromptShown or getgenv()._HUB then return end
+    getgenv().WuRagdollPromptShown = true
+    WuShowKaijuPrompt(function()
+        if getgenv().WuLoadRagdollPowers then getgenv().WuLoadRagdollPowers() end
+    end, function() end, "是否加载破坏布娃娃获得力量？")
 end)
 
 task.spawn(function()
