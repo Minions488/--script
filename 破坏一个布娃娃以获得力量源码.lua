@@ -41,6 +41,107 @@
   API：_HUB.npc / .upg / .reward / .mode / .zomb(.setHeight/.setSkill/.setPopupClean) 各含 .start()/.stop()/.status()
   兼容：_AUTONPC2、_AUTOUPG 仍指向对应子模块
 ]]
+local WU_BG_URL = "https://raw.githubusercontent.com/Minions488/--script/refs/heads/main/file_000000001bbc8209835b854c51316376.png"
+
+local WU_BG = {}
+do
+	local overlay, own, swept, behind, alpha, ctrlA = nil, nil, {}, true, 0.45, 0.35
+	local function findOverlay(Lib)
+		local sg = Lib.ScreenGui
+		if not sg then return end
+		for _, c in ipairs(sg:GetChildren()) do
+			if c:IsA("ImageLabel") and not c.Active and c.BackgroundTransparency == 1
+				and math.abs(c.ImageTransparency - 0.75) < 0.001 and c:FindFirstChildOfClass("UICorner") then
+				return c
+			end
+		end
+	end
+	local function restore()
+		for f, t in pairs(swept) do pcall(function() f.BackgroundTransparency = t end) end
+		swept = {}
+	end
+	-- 背景置底：图在控件下面，控件底色半透明，文字不会被盖暗
+	local function sweep(Win)
+		restore()
+		if not behind then return end
+		local main = Win.MainFrame
+		if not main then return end
+		for _, d in ipairs(main:GetDescendants()) do
+			if (d:IsA("Frame") or d:IsA("ScrollingFrame")) and d.BackgroundTransparency == 0
+				and d.AbsoluteSize.X > 60 and d.AbsoluteSize.Y > 24 then
+				swept[d] = 0
+				d.BackgroundTransparency = ctrlA
+			end
+		end
+	end
+	local function refresh(Lib, Win)
+		overlay = overlay or findOverlay(Lib)
+		if own then own.Visible = behind and alpha > 0 end
+		if behind then
+			if overlay then overlay.ImageTransparency = 1 end
+			if own then own.ImageTransparency = 1 - alpha end
+		elseif overlay then
+			overlay.ImageTransparency = 1 - alpha * 0.6
+		end
+		sweep(Win)
+	end
+	function WU_BG.apply(Lib, Win)
+		local ok, err = pcall(function() Win:SetBackgroundImage(WU_BG_URL) end)
+		if not ok then warn("[巫] 背景图设置失败:", err) return end
+		overlay = findOverlay(Lib)
+		pcall(function()
+			local main = Win.MainFrame
+			own = Instance.new("ImageLabel")
+			own.Name = "WuBG"
+			own.Active = false
+			own.BackgroundTransparency = 1
+			own.Image = overlay and overlay.Image or ""
+			own.ScaleType = Enum.ScaleType.Crop
+			own.Size = UDim2.fromScale(1, 1)
+			own.ZIndex = 0
+			local c = Instance.new("UICorner")
+			c.CornerRadius = UDim.new(0, Lib.CornerRadius or 16)
+			c.Parent = own
+			own.Parent = main
+		end)
+		if overlay then overlay.ImageTransparency = 1 end
+		if own then own.ImageTransparency = 1 - alpha end
+	end
+	function WU_BG.tab(Lib, Win)
+		pcall(function()
+			refresh(Lib, Win)
+			local tab = Win:AddTab("界面", "palette")
+			local g = tab:AddGroupbox({ Side = "Left", Name = "背景" })
+			g:AddToggle("WU_BG_On", { Text = "显示背景图", Default = true, Callback = function(v)
+				pcall(function() Win:SetBackgroundImage(v and WU_BG_URL or "") end)
+				overlay = findOverlay(Lib) or overlay
+				if own then own.Image = overlay and overlay.Image or own.Image end
+				alpha = v and alpha or 0
+				if v and Lib.Options.WU_BG_Alpha then alpha = Lib.Options.WU_BG_Alpha.Value / 100 end
+				refresh(Lib, Win)
+			end })
+			g:AddToggle("WU_BG_Behind", { Text = "背景置底（文字不变暗）", Default = true, Callback = function(v)
+				behind = v
+				refresh(Lib, Win)
+			end })
+			g:AddSlider("WU_BG_Alpha", { Text = "背景浓度", Min = 10, Max = 100, Default = 45, Rounding = 0, Suffix = "%", Compact = true, Callback = function(v)
+				alpha = v / 100
+				refresh(Lib, Win)
+			end })
+			g:AddSlider("WU_BG_Ctrl", { Text = "控件透明", Min = 0, Max = 80, Default = 35, Rounding = 0, Suffix = "%", Compact = true, Callback = function(v)
+				ctrlA = v / 100
+				sweep(Win)
+			end })
+			local g2 = tab:AddGroupbox({ Side = "Right", Name = "字体" })
+			g2:AddDropdown("WU_Font", { Text = "界面字体", Values = { "GothamMedium", "Gotham", "GothamBold", "SourceSans", "SourceSansBold", "Ubuntu", "Nunito", "Fredoka", "Arimo", "Code" }, Default = "GothamMedium", Callback = function(v)
+				pcall(function() Lib:SetFont(Enum.Font[v]) end)
+				task.defer(function() sweep(Win) end)
+			end })
+		end)
+	end
+end
+
+
 local lp = game.Players.LocalPlayer
 local RS = game:GetService("ReplicatedStorage")
 
@@ -1361,7 +1462,7 @@ end
 if not Obsidian then
     warn("[HUB] UI 库加载失败:",libErr)
     pcall(function()
-        game:GetService("StarterGui"):SetCore("SendNotification",{Title="Hub",Text="UI 库加载失败："..tostring(libErr):sub(1,80),Duration=8})
+        game:GetService("StarterGui"):SetCore("SendNotification",{Title="布娃娃",Text="UI 库加载失败："..tostring(libErr):sub(1,80),Duration=8})
     end)
     return "UI_FAIL"
 end
@@ -1385,10 +1486,11 @@ local function syncToggle(idx,running)
 end
 
 local Window=Obsidian:CreateWindow({
-    Title="破坏一个布娃娃以获得力量源码",Footer="Defeat Ragdolls for Powers",
+    Title="破坏一个布娃娃以获得力量",Footer="Defeat Ragdolls for Powers",
     CornerRadius=16,Font=Enum.Font.GothamMedium,
     NotifySide="Right",ShowCustomCursor=false,AlwaysOnTop=true,
 })
+WU_BG.apply(Obsidian, Window)
 
 local function runToggle(g,idx,text,mod,flag)
     g:AddToggle(idx,{Text=text,Default=false,Callback=spawnDo(function(v)
@@ -1725,8 +1827,11 @@ do
     end)
 end
 
+WU_BG.tab(Obsidian, Window)
+
 Obsidian:OnUnload(function()
     pcall(function() getgenv()._HUB.shutdown(true) end)
 end)
 
 return "破坏一个布娃娃以获得力量源码 已加载"
+
