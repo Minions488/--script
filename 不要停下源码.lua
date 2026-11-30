@@ -1323,6 +1323,352 @@ local obsOkay, obsErr = pcall(function()
     getgenv().__AUTO_OBSIDIAN = Obsidian
     Obsidian.ForceCheckbox = false
 local WU_BG_URL = "https://raw.githubusercontent.com/Minions488/--script/refs/heads/main/file_000000001bbc8209835b854c51316376.png"
+local WU_BAR = {}
+do
+	local Players = game:GetService("Players")
+	local RunService = game:GetService("RunService")
+	local UIS = game:GetService("UserInputService")
+	local TweenService = game:GetService("TweenService")
+	local Stats = game:GetService("Stats")
+
+	local W, H = 332, 40
+	local POS_FILE = "WuBar_pos.txt"
+	local C_BG, C_LINE = Color3.fromRGB(16, 16, 18), Color3.fromRGB(52, 52, 58)
+	local C_TXT, C_DIM = Color3.fromRGB(205, 205, 210), Color3.fromRGB(124, 124, 132)
+	local C_OK, C_WARN, C_BAD = Color3.fromRGB(112, 200, 132), Color3.fromRGB(232, 190, 92), Color3.fromRGB(226, 104, 104)
+	local C_ON = Color3.fromRGB(238, 238, 242)
+	local C_BTN, C_BTN_ON = Color3.fromRGB(30, 30, 34), Color3.fromRGB(62, 62, 68)
+
+	local function new(class, props, parent)
+		local o = Instance.new(class)
+		for k, v in pairs(props) do o[k] = v end
+		o.Parent = parent
+		return o
+	end
+	local function tw(o, t, props, style)
+		local t_ = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+		t_:Play()
+		return t_
+	end
+	local function loop(o, t, props)
+		TweenService:Create(o, TweenInfo.new(t, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), props):Play()
+	end
+	local function hex(c)
+		return string.format("#%02x%02x%02x", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+	end
+
+	-- 隐藏 Obsidian 自带的 Toggle / Lock 悬浮按钮（功能已并入状态栏）
+	local function hideNative(Lib)
+		pcall(function()
+			for _, b in ipairs(Lib.DraggableElements or {}) do
+				if typeof(b) == "Instance" and b:IsA("TextButton")
+					and (b.Text == "Toggle" or b.Text == "Lock" or b.Text == "Unlock") then
+					b.Visible = false
+				end
+			end
+		end)
+	end
+
+	local function loadPos()
+		local ok, s = pcall(function() return isfile and isfile(POS_FILE) and readfile(POS_FILE) end)
+		if ok and type(s) == "string" then
+			local x, y = s:match("^(-?[%d%.]+),(-?[%d%.]+)$")
+			if x then return tonumber(x), tonumber(y) end
+		end
+	end
+	local function savePos(x, y)
+		pcall(function()
+			if writefile then writefile(POS_FILE, math.floor(x) .. "," .. math.floor(y)) end
+		end)
+	end
+
+	function WU_BAR.make(Lib, Win)
+		local sg = Lib.ScreenGui
+		if not sg or sg:FindFirstChild("WuBar") then return end
+		hideNative(Lib)
+		local lp = Players.LocalPlayer
+
+		local base
+		pcall(function()
+			local f = Lib.Scheme.Font
+			if typeof(f) == "Font" then base = f end
+		end)
+		local function label(props, bold)
+			props.BackgroundTransparency = 1
+			props.TextColor3 = props.TextColor3 or C_TXT
+			props.ZIndex = 2
+			local l = new("TextLabel", props, props.Parent)
+			local ok = base and pcall(function()
+				l.FontFace = bold and Font.new(base.Family, Enum.FontWeight.Bold) or base
+			end)
+			if not ok then l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham end
+			return l
+		end
+
+		----------------------------------------------------------------
+		-- 外框：胶囊 + 旋转渐变描边（小动画 1）
+		----------------------------------------------------------------
+		local bar = new("Frame", {
+			Name = "WuBar",
+			AnchorPoint = Vector2.new(0.5, 0),
+			Size = UDim2.fromOffset(W, H),
+			BackgroundColor3 = C_BG,
+			BackgroundTransparency = 0.1,
+			BorderSizePixel = 0,
+			Active = false,
+			ZIndex = 30,
+		}, sg)
+		new("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
+		local scale = new("UIScale", { Scale = 1 }, bar)
+		local stroke = new("UIStroke", {
+			Thickness = 1.5,
+			Color = Color3.new(1, 1, 1),
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		}, bar)
+		local grad = new("UIGradient", {
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, C_LINE),
+				ColorSequenceKeypoint.new(0.35, C_LINE),
+				ColorSequenceKeypoint.new(0.5, Color3.fromRGB(205, 205, 210)),
+				ColorSequenceKeypoint.new(0.65, C_LINE),
+				ColorSequenceKeypoint.new(1, C_LINE),
+			}),
+		}, stroke)
+		TweenService:Create(grad, TweenInfo.new(4.5, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1), { Rotation = 360 }):Play()
+
+		----------------------------------------------------------------
+		-- 头像 + 名称
+		----------------------------------------------------------------
+		local av = new("ImageLabel", {
+			Position = UDim2.fromOffset(6, 5),
+			Size = UDim2.fromOffset(30, 30),
+			BackgroundColor3 = Color3.fromRGB(34, 34, 38),
+			BorderSizePixel = 0,
+			Image = "rbxthumb://type=AvatarHeadShot&id=" .. lp.UserId .. "&w=150&h=150",
+			ScaleType = Enum.ScaleType.Crop,
+			ZIndex = 2,
+		}, bar)
+		new("UICorner", { CornerRadius = UDim.new(1, 0) }, av)
+		local ring = new("UIStroke", {
+			Thickness = 1.5,
+			Color = Color3.fromRGB(150, 150, 158),
+			Transparency = 0.2,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		}, av)
+		loop(ring, 1.8, { Transparency = 0.7 }) -- 小动画 2：头像圈呼吸
+		task.delay(2.5, function() -- 缩略图没出来时的备用方案
+			if av.Parent and not av.IsLoaded then
+				pcall(function()
+					av.Image = (Players:GetUserThumbnailAsync(lp.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100))
+				end)
+			end
+		end)
+
+		local dn, un = lp.DisplayName, lp.Name
+		label({
+			Parent = bar, Position = UDim2.fromOffset(42, 4), Size = UDim2.fromOffset(88, 17),
+			Text = dn, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}, true)
+		label({
+			Parent = bar, Position = UDim2.fromOffset(42, 20), Size = UDim2.fromOffset(88, 14),
+			Text = (dn ~= un) and ("@" .. un) or ("ID " .. lp.UserId), TextSize = 11, TextColor3 = C_DIM,
+			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+		}, false)
+
+		local function divider(x)
+			new("Frame", {
+				Position = UDim2.fromOffset(x, 11), Size = UDim2.fromOffset(1, 18),
+				BackgroundColor3 = C_LINE, BorderSizePixel = 0, ZIndex = 2,
+			}, bar)
+		end
+		divider(136)
+		divider(204)
+		divider(289)
+
+		----------------------------------------------------------------
+		-- FPS / Ping
+		----------------------------------------------------------------
+		local fpsL = label({
+			Parent = bar, Position = UDim2.fromOffset(142, 0), Size = UDim2.fromOffset(56, H),
+			Text = "", TextSize = 14, RichText = true,
+		}, true)
+		local dot = new("Frame", {
+			Position = UDim2.fromOffset(212, 16), Size = UDim2.fromOffset(8, 8),
+			BackgroundColor3 = C_OK, BorderSizePixel = 0, ZIndex = 2,
+		}, bar)
+		new("UICorner", { CornerRadius = UDim.new(1, 0) }, dot)
+		loop(dot, 1.1, { BackgroundTransparency = 0.55 }) -- 小动画 3：状态点呼吸
+		local pingL = label({
+			Parent = bar, Position = UDim2.fromOffset(226, 0), Size = UDim2.fromOffset(58, H),
+			Text = "", TextSize = 14, RichText = true, TextXAlignment = Enum.TextXAlignment.Left,
+		}, true)
+
+		local pingItem
+		pcall(function() pingItem = Stats.Network.ServerStatsItem["Data Ping"] end)
+		local function getPing()
+			local v
+			if pingItem then
+				local ok, r = pcall(function() return pingItem:GetValue() end)
+				if ok and type(r) == "number" then v = r end
+			end
+			if not v then
+				local ok, r = pcall(function() return lp:GetNetworkPing() * 1000 end)
+				if ok and type(r) == "number" then v = r end
+			end
+			return v and math.floor(v + 0.5) or nil
+		end
+
+		local frames, acc, dotCol = 0, 0, C_OK
+		Lib:GiveSignal(RunService.RenderStepped:Connect(function(dt)
+			frames = frames + 1
+			acc = acc + dt
+			if acc < 0.5 then return end
+			local fps = math.floor(frames / acc + 0.5)
+			frames, acc = 0, 0
+			local fc = fps >= 45 and C_TXT or (fps >= 25 and C_WARN or C_BAD)
+			fpsL.Text = string.format('<font color="%s">%d</font><font size="10" color="%s"> FPS</font>', hex(fc), fps, hex(C_DIM))
+			local ms = getPing()
+			if ms then
+				local pc = ms <= 90 and C_OK or (ms <= 180 and C_WARN or C_BAD)
+				pingL.Text = string.format('%d<font size="10" color="%s">ms</font>', ms, hex(C_DIM))
+				if pc ~= dotCol then
+					dotCol = pc
+					tw(dot, 0.3, { BackgroundColor3 = pc })
+				end
+			else
+				pingL.Text = "--"
+			end
+		end))
+
+		----------------------------------------------------------------
+		-- 锁定按钮（原 Lock）：手绘小锁，切换时锁环上下滑动
+		----------------------------------------------------------------
+		local locked = false
+		local lockBtn = new("TextButton", {
+			Position = UDim2.fromOffset(294, 4), Size = UDim2.fromOffset(32, 32),
+			BackgroundColor3 = C_BTN, BackgroundTransparency = 0.1, BorderSizePixel = 0,
+			AutoButtonColor = false, Text = "", ZIndex = 6,
+		}, bar)
+		new("UICorner", { CornerRadius = UDim.new(1, 0) }, lockBtn)
+		local icon = new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(16, 18), BackgroundTransparency = 1, ZIndex = 7,
+		}, lockBtn)
+		local shackle = new("Frame", {
+			Position = UDim2.fromOffset(5, -1), Size = UDim2.fromOffset(6, 8),
+			BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 7,
+		}, icon)
+		new("UICorner", { CornerRadius = UDim.new(1, 0) }, shackle)
+		local shackleStroke = new("UIStroke", {
+			Thickness = 2, Color = C_DIM, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		}, shackle)
+		local body = new("Frame", {
+			Position = UDim2.fromOffset(1, 8), Size = UDim2.fromOffset(14, 10),
+			BackgroundColor3 = C_DIM, BorderSizePixel = 0, ZIndex = 8,
+		}, icon)
+		new("UICorner", { CornerRadius = UDim.new(0, 3) }, body)
+		new("Frame", {
+			Position = UDim2.fromOffset(7, 11), Size = UDim2.fromOffset(2, 4),
+			BackgroundColor3 = C_BTN, BorderSizePixel = 0, ZIndex = 9,
+		}, icon)
+
+		local function setLocked(v)
+			locked = v and true or false
+			Lib.CantDragForced = locked
+			local col = locked and C_ON or C_DIM
+			tw(shackle, 0.22, { Position = UDim2.fromOffset(5, locked and 2 or -1) }, Enum.EasingStyle.Back)
+			tw(shackleStroke, 0.2, { Color = col })
+			tw(body, 0.2, { BackgroundColor3 = col })
+			tw(lockBtn, 0.2, { BackgroundColor3 = locked and C_BTN_ON or C_BTN })
+		end
+		lockBtn.Activated:Connect(function() setLocked(not locked) end)
+
+		----------------------------------------------------------------
+		-- 点击 = 开关主界面；拖动 = 移动状态栏（锁定后不可拖）
+		----------------------------------------------------------------
+		local main = new("TextButton", {
+			Size = UDim2.fromOffset(289, H), BackgroundTransparency = 1,
+			AutoButtonColor = false, Text = "", ZIndex = 6,
+		}, bar)
+
+		local function clampPos(cx, cy)
+			local vp = sg.AbsoluteSize
+			local vx, vy = vp.X, vp.Y
+			if vx <= 0 then vx = 800 end
+			if vy <= 0 then vy = 400 end
+			cx = math.clamp(cx, W / 2 + 2, math.max(W / 2 + 2, vx - W / 2 - 2))
+			cy = math.clamp(cy, 2, math.max(2, vy - H - 2))
+			return cx, cy
+		end
+		local function place(cx, cy)
+			cx, cy = clampPos(cx, cy)
+			bar.Position = UDim2.fromOffset(cx, cy)
+			return cx, cy
+		end
+
+		local pressed, moved, ready = false, false, false
+		local beganInput, startIn, startX, startY
+		local function release()
+			if not pressed then return end
+			pressed = false
+			tw(scale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
+			if moved then
+				if not locked then savePos(bar.Position.X.Offset, bar.Position.Y.Offset) end
+			else
+				pcall(function() Lib:Toggle() end)
+				tw(ring, 0.12, { Thickness = 3 })
+				task.delay(0.14, function() tw(ring, 0.25, { Thickness = 1.5 }) end)
+			end
+		end
+		main.InputBegan:Connect(function(input)
+			if not ready or pressed then return end
+			local t = input.UserInputType
+			if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+			pressed, moved = true, false
+			beganInput, startIn = input, input.Position
+			startX, startY = bar.Position.X.Offset, bar.Position.Y.Offset
+			tw(scale, 0.08, { Scale = 0.95 })
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then release() end
+			end)
+		end)
+		Lib:GiveSignal(UIS.InputChanged:Connect(function(input)
+			if not pressed then return end
+			local t = input.UserInputType
+			if t ~= Enum.UserInputType.MouseMovement and not (t == Enum.UserInputType.Touch and input == beganInput) then return end
+			local d = input.Position - startIn
+			if not moved and d.Magnitude > 8 then moved = true end
+			if moved and not locked then place(startX + d.X, startY + d.Y) end
+		end))
+		Lib:GiveSignal(UIS.InputEnded:Connect(function(input)
+			if pressed and (input == beganInput or input.UserInputType == Enum.UserInputType.MouseButton1) then release() end
+		end))
+
+		----------------------------------------------------------------
+		-- 入场动画（小动画 4）+ 后台维护
+		----------------------------------------------------------------
+		local sx, sy = loadPos()
+		local vp = sg.AbsoluteSize
+		local cx, cy = clampPos(sx or ((vp.X > 0 and vp.X or 800) / 2), sy or 8)
+		bar.Position = UDim2.fromOffset(cx, -H - 12)
+		scale.Scale = 0.85
+		tw(bar, 0.6, { Position = UDim2.fromOffset(cx, cy) }, Enum.EasingStyle.Back)
+		tw(scale, 0.6, { Scale = 1 }, Enum.EasingStyle.Back)
+		task.delay(0.65, function() ready = true end)
+
+		local hk = 0
+		Lib:GiveSignal(RunService.Heartbeat:Connect(function(dt)
+			if locked and not Lib.CantDragForced then Lib.CantDragForced = true end
+			hk = hk + dt
+			if hk < 1 then return end
+			hk = 0
+			hideNative(Lib)
+			if ready and not pressed then place(bar.Position.X.Offset, bar.Position.Y.Offset) end
+		end))
+	end
+end
+
 local WU_BG = {}
 do
 	local ALPHA, CTRL = 0.64, 0.80
@@ -1405,6 +1751,8 @@ do
 	end
 	function WU_BG.apply(Lib, Win)
 		theme(Lib)
+		local okb, errb = pcall(WU_BAR.make, Lib, Win)
+		if not okb then warn("[巫] 状态栏创建失败:", errb) end
 		local ok, err = pcall(function() Win:SetBackgroundImage(WU_BG_URL) end)
 		if not ok then warn("[巫] 背景图设置失败:", err) return end
 		overlay = findOverlay(Lib)
