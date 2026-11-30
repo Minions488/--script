@@ -271,7 +271,6 @@ do
 			tw(body, 0.2, { BackgroundColor3 = col })
 			tw(lockBtn, 0.2, { BackgroundColor3 = locked and C_BTN_ON or C_BTN })
 		end
-		lockBtn.Activated:Connect(function() setLocked(not locked) end)
 
 		----------------------------------------------------------------
 		-- 点击 = 开关主界面；拖动 = 移动状态栏（锁定后不可拖）
@@ -296,38 +295,95 @@ do
 			return cx, cy
 		end
 
-		local pressed, moved, ready = false, false, false
+		-- 上滑收成小白条，点小白条展开（像手机底部横条）
+		local collapsed, savedX, savedY = false, 0, 8
+		local pill = new("TextButton", {
+			AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(96, 22),
+			Position = UDim2.fromOffset(0, 2), BackgroundTransparency = 1,
+			AutoButtonColor = false, Text = "", Visible = false, ZIndex = 30,
+		}, sg)
+		local pillBar = new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(46, 5), BackgroundColor3 = Color3.fromRGB(240, 240, 244),
+			BorderSizePixel = 0, ZIndex = 31,
+		}, pill)
+		new("UICorner", { CornerRadius = UDim.new(1, 0) }, pillBar)
+		new("UIStroke", { Thickness = 1, Color = Color3.new(0, 0, 0), Transparency = 0.55, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, pillBar)
+		loop(pillBar, 1.6, { BackgroundTransparency = 0.3 })
+
+		local ready = false
+		local function collapse()
+			if collapsed or not ready then return end
+			collapsed = true
+			savedX, savedY = bar.Position.X.Offset, bar.Position.Y.Offset
+			tw(bar, 0.3, { Position = UDim2.fromOffset(savedX, -H - 12) })
+			tw(scale, 0.3, { Scale = 0.6 })
+			pill.Position = UDim2.fromOffset(savedX, 2)
+			pillBar.Size = UDim2.fromOffset(10, 5)
+			pill.Visible = true
+			tw(pillBar, 0.35, { Size = UDim2.fromOffset(46, 5) }, Enum.EasingStyle.Back)
+			task.delay(0.32, function() if collapsed then bar.Visible = false end end)
+		end
+		local function expand()
+			if not collapsed then return end
+			collapsed = false
+			bar.Visible = true
+			scale.Scale = 0.85
+			tw(bar, 0.5, { Position = UDim2.fromOffset(savedX, savedY) }, Enum.EasingStyle.Back)
+			tw(scale, 0.5, { Scale = 1 }, Enum.EasingStyle.Back)
+			tw(pillBar, 0.18, { Size = UDim2.fromOffset(10, 5) })
+			task.delay(0.2, function() if not collapsed then pill.Visible = false end end)
+		end
+		pill.Activated:Connect(expand)
+
+		local pressed, moved = false, false
 		local beganInput, startIn, startX, startY
+		local fromLock, lastSwipe = false, 0
 		local function release()
 			if not pressed then return end
 			pressed = false
 			tw(scale, 0.3, { Scale = 1 }, Enum.EasingStyle.Back)
 			if moved then
+				lastSwipe = os.clock()
 				if not locked then savePos(bar.Position.X.Offset, bar.Position.Y.Offset) end
-			else
+			elseif not fromLock then
 				pcall(function() Lib:Toggle() end)
 				tw(ring, 0.12, { Thickness = 3 })
 				task.delay(0.14, function() tw(ring, 0.25, { Thickness = 1.5 }) end)
 			end
 		end
-		main.InputBegan:Connect(function(input)
+		local function begin(input, lock)
 			if not ready or pressed then return end
 			local t = input.UserInputType
 			if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
-			pressed, moved = true, false
+			pressed, moved, fromLock = true, false, lock
 			beganInput, startIn = input, input.Position
 			startX, startY = bar.Position.X.Offset, bar.Position.Y.Offset
 			tw(scale, 0.08, { Scale = 0.95 })
 			input.Changed:Connect(function()
 				if input.UserInputState == Enum.UserInputState.End then release() end
 			end)
+		end
+		main.InputBegan:Connect(function(input) begin(input, false) end)
+		lockBtn.InputBegan:Connect(function(input) begin(input, true) end)
+		-- 刚滑过的那一下不算点锁
+		lockBtn.Activated:Connect(function()
+			if os.clock() - lastSwipe > 0.35 then setLocked(not locked) end
 		end)
 		Lib:GiveSignal(UIS.InputChanged:Connect(function(input)
 			if not pressed then return end
 			local t = input.UserInputType
-			if t ~= Enum.UserInputType.MouseMovement and not (t == Enum.UserInputType.Touch and input == beganInput) then return end
+			if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.Touch then return end
 			local d = input.Position - startIn
-			if not moved and d.Magnitude > 8 then moved = true end
+			if not moved and d.Magnitude > 14 then moved = true end
+			-- 上滑：向上 ≥ 20px 且基本竖直 → 收成小白条
+			if moved and d.Y < -20 and math.abs(d.X) < -d.Y * 1.3 then
+				pressed = false
+				lastSwipe = os.clock()
+				tw(scale, 0.2, { Scale = 1 })
+				collapse()
+				return
+			end
 			if moved and not locked then place(startX + d.X, startY + d.Y) end
 		end))
 		Lib:GiveSignal(UIS.InputEnded:Connect(function(input)
@@ -353,7 +409,7 @@ do
 			if hk < 1 then return end
 			hk = 0
 			hideNative(Lib)
-			if ready and not pressed then place(bar.Position.X.Offset, bar.Position.Y.Offset) end
+			if ready and not pressed and not collapsed then place(bar.Position.X.Offset, bar.Position.Y.Offset) end
 		end))
 	end
 end
