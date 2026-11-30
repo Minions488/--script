@@ -117,6 +117,21 @@ do
 	function WU_BG.tab(Lib, Win)
 		pcall(function() sweep(Win) end)
 		pcall(function() tabFx(Lib) end)
+		-- 窗口隐藏时控件尺寸为 0，首次显示/切页后补扫一次，之后每秒补扫新出现的控件
+		pcall(function()
+			local RunService = game:GetService("RunService")
+			local acc, last = 0, nil
+			Lib:GiveSignal(RunService.Heartbeat:Connect(function(dt)
+				local main = Win.MainFrame
+				if not main or not main.Visible then last = nil return end
+				acc = acc + dt
+				if Lib.ActiveTab ~= last or acc >= 1 then
+					last = Lib.ActiveTab
+					acc = 0
+					sweep(Win)
+				end
+			end))
+		end)
 	end
 end
 
