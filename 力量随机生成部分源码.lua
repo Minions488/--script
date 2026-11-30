@@ -14,7 +14,8 @@ local WU_BG_URL = "https://raw.githubusercontent.com/Minions488/--script/refs/he
 
 local WU_BG = {}
 do
-	local overlay, own, swept, behind, alpha, ctrlA = nil, nil, {}, true, 0.45, 0.35
+	local ALPHA, CTRL = 0.64, 0.80
+	local overlay, own
 	local function findOverlay(Lib)
 		local sg = Lib.ScreenGui
 		if not sg then return end
@@ -25,88 +26,97 @@ do
 			end
 		end
 	end
-	local function restore()
-		for f, t in pairs(swept) do pcall(function() f.BackgroundTransparency = t end) end
-		swept = {}
+	-- 配色：字偏暗，开关/滑条等强调色改灰黑
+	local function theme(Lib)
+		pcall(function()
+			Lib.Scheme.FontColor = Color3.fromRGB(185, 185, 190)
+			Lib.Scheme.AccentColor = Color3.fromRGB(78, 78, 84)
+			Lib:UpdateColorsUsingRegistry()
+			Lib:SetFont(Enum.Font.Ubuntu)
+		end)
 	end
-	-- 背景置底：图在控件下面，控件底色半透明，文字不会被盖暗
+	-- 控件底色半透明，让背景图透出来
 	local function sweep(Win)
-		restore()
-		if not behind then return end
 		local main = Win.MainFrame
 		if not main then return end
 		for _, d in ipairs(main:GetDescendants()) do
 			if (d:IsA("Frame") or d:IsA("ScrollingFrame")) and d.BackgroundTransparency == 0
 				and d.AbsoluteSize.X > 60 and d.AbsoluteSize.Y > 24 then
-				swept[d] = 0
-				d.BackgroundTransparency = ctrlA
+				d.BackgroundTransparency = CTRL
 			end
 		end
 	end
-	local function refresh(Lib, Win)
-		overlay = overlay or findOverlay(Lib)
-		if own then own.Visible = behind and alpha > 0 end
-		if behind then
-			if overlay then overlay.ImageTransparency = 1 end
-			if own then own.ImageTransparency = 1 - alpha end
-		elseif overlay then
-			overlay.ImageTransparency = 1 - alpha * 0.6
+	-- 选中板块：灰黑底 + 黑点流动
+	local function tabFx(Lib)
+		local RunService = game:GetService("RunService")
+		local fx = Instance.new("Frame")
+		fx.Name = "WuFx"
+		fx.BackgroundColor3 = Color3.fromRGB(40, 40, 44)
+		fx.BackgroundTransparency = 0.25
+		fx.BorderSizePixel = 0
+		fx.ClipsDescendants = true
+		fx.Size = UDim2.fromScale(1, 1)
+		fx.ZIndex = 0
+		fx.Visible = false
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, math.max(6, (Lib.CornerRadius or 16) - 4))
+		c.Parent = fx
+		local dots = {}
+		for i = 1, 14 do
+			local d = Instance.new("Frame")
+			local s = math.random(3, 6)
+			d.Size = UDim2.fromOffset(s, s)
+			d.BackgroundColor3 = Color3.new(0, 0, 0)
+			d.BackgroundTransparency = math.random(10, 40) / 100
+			d.BorderSizePixel = 0
+			d.ZIndex = 0
+			local dc = Instance.new("UICorner")
+			dc.CornerRadius = UDim.new(1, 0)
+			dc.Parent = d
+			d.Parent = fx
+			dots[i] = { f = d, x = math.random(), y = math.random(), v = 0.06 + math.random() * 0.14, w = math.random() * 6.28 }
 		end
-		sweep(Win)
+		local t = 0
+		Lib:GiveSignal(RunService.Heartbeat:Connect(function(dt)
+			local tab = Lib.ActiveTab
+			local btn = tab and tab.Button
+			if not btn or not btn.Parent then fx.Visible = false return end
+			if fx.Parent ~= btn then fx.Parent = btn end
+			fx.Visible = true
+			t = t + dt
+			for _, p in ipairs(dots) do
+				p.x = p.x + p.v * dt
+				if p.x > 1.05 then p.x = -0.05 p.y = math.random() end
+				p.f.Position = UDim2.fromScale(p.x, math.clamp(p.y + math.sin(t * 2 + p.w) * 0.08, 0.05, 0.92))
+			end
+		end))
+		Lib:OnUnload(function() pcall(function() fx:Destroy() end) end)
 	end
 	function WU_BG.apply(Lib, Win)
+		theme(Lib)
 		local ok, err = pcall(function() Win:SetBackgroundImage(WU_BG_URL) end)
 		if not ok then warn("[巫] 背景图设置失败:", err) return end
 		overlay = findOverlay(Lib)
 		pcall(function()
-			local main = Win.MainFrame
 			own = Instance.new("ImageLabel")
 			own.Name = "WuBG"
 			own.Active = false
 			own.BackgroundTransparency = 1
 			own.Image = overlay and overlay.Image or ""
+			own.ImageTransparency = 1 - ALPHA
 			own.ScaleType = Enum.ScaleType.Crop
 			own.Size = UDim2.fromScale(1, 1)
 			own.ZIndex = 0
 			local c = Instance.new("UICorner")
 			c.CornerRadius = UDim.new(0, Lib.CornerRadius or 16)
 			c.Parent = own
-			own.Parent = main
+			own.Parent = Win.MainFrame
 		end)
 		if overlay then overlay.ImageTransparency = 1 end
-		if own then own.ImageTransparency = 1 - alpha end
 	end
 	function WU_BG.tab(Lib, Win)
-		pcall(function()
-			refresh(Lib, Win)
-			local tab = Win:AddTab("界面", "palette")
-			local g = tab:AddGroupbox({ Side = "Left", Name = "背景" })
-			g:AddToggle("WU_BG_On", { Text = "显示背景图", Default = true, Callback = function(v)
-				pcall(function() Win:SetBackgroundImage(v and WU_BG_URL or "") end)
-				overlay = findOverlay(Lib) or overlay
-				if own then own.Image = overlay and overlay.Image or own.Image end
-				alpha = v and alpha or 0
-				if v and Lib.Options.WU_BG_Alpha then alpha = Lib.Options.WU_BG_Alpha.Value / 100 end
-				refresh(Lib, Win)
-			end })
-			g:AddToggle("WU_BG_Behind", { Text = "背景置底（文字不变暗）", Default = true, Callback = function(v)
-				behind = v
-				refresh(Lib, Win)
-			end })
-			g:AddSlider("WU_BG_Alpha", { Text = "背景浓度", Min = 10, Max = 100, Default = 45, Rounding = 0, Suffix = "%", Compact = true, Callback = function(v)
-				alpha = v / 100
-				refresh(Lib, Win)
-			end })
-			g:AddSlider("WU_BG_Ctrl", { Text = "控件透明", Min = 0, Max = 80, Default = 35, Rounding = 0, Suffix = "%", Compact = true, Callback = function(v)
-				ctrlA = v / 100
-				sweep(Win)
-			end })
-			local g2 = tab:AddGroupbox({ Side = "Right", Name = "字体" })
-			g2:AddDropdown("WU_Font", { Text = "界面字体", Values = { "GothamMedium", "Gotham", "GothamBold", "SourceSans", "SourceSansBold", "Ubuntu", "Nunito", "Fredoka", "Arimo", "Code" }, Default = "GothamMedium", Callback = function(v)
-				pcall(function() Lib:SetFont(Enum.Font[v]) end)
-				task.defer(function() sweep(Win) end)
-			end })
-		end)
+		pcall(function() sweep(Win) end)
+		pcall(function() tabFx(Lib) end)
 	end
 end
 
