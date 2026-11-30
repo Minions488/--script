@@ -1322,7 +1322,129 @@ local obsOkay, obsErr = pcall(function()
     Obsidian = loadstring(game:HttpGet(repo .. "Library.lua"))()
     getgenv().__AUTO_OBSIDIAN = Obsidian
     Obsidian.ForceCheckbox = false
-    local Window = Obsidian:CreateWindow({
+local WU_BG_URL = "https://raw.githubusercontent.com/Minions488/--script/refs/heads/main/file_000000001bbc8209835b854c51316376.png"
+local WU_BG = {}
+do
+	local ALPHA, CTRL = 0.64, 0.80
+	local overlay, own
+	local function findOverlay(Lib)
+		local sg = Lib.ScreenGui
+		if not sg then return end
+		for _, c in ipairs(sg:GetChildren()) do
+			if c:IsA("ImageLabel") and not c.Active and c.BackgroundTransparency == 1
+				and math.abs(c.ImageTransparency - 0.75) < 0.001 and c:FindFirstChildOfClass("UICorner") then
+				return c
+			end
+		end
+	end
+	-- 配色：字偏暗，开关/滑条等强调色改灰黑
+	local function theme(Lib)
+		pcall(function()
+			Lib.Scheme.FontColor = Color3.fromRGB(185, 185, 190)
+			Lib.Scheme.AccentColor = Color3.fromRGB(78, 78, 84)
+			Lib:UpdateColorsUsingRegistry()
+			Lib:SetFont(Enum.Font.Ubuntu)
+		end)
+	end
+	-- 控件底色半透明，让背景图透出来
+	local function sweep(Win)
+		local main = Win.MainFrame
+		if not main then return end
+		for _, d in ipairs(main:GetDescendants()) do
+			if (d:IsA("Frame") or d:IsA("ScrollingFrame")) and d.BackgroundTransparency == 0
+				and d.AbsoluteSize.X > 60 and d.AbsoluteSize.Y > 24 then
+				d.BackgroundTransparency = CTRL
+			end
+		end
+	end
+	-- 选中板块：灰黑底 + 黑点流动
+	local function tabFx(Lib)
+		local RunService = game:GetService("RunService")
+		local fx = Instance.new("Frame")
+		fx.Name = "WuFx"
+		fx.BackgroundColor3 = Color3.fromRGB(40, 40, 44)
+		fx.BackgroundTransparency = 0.25
+		fx.BorderSizePixel = 0
+		fx.ClipsDescendants = true
+		fx.Size = UDim2.fromScale(1, 1)
+		fx.ZIndex = 0
+		fx.Visible = false
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, math.max(6, (Lib.CornerRadius or 16) - 4))
+		c.Parent = fx
+		local dots = {}
+		for i = 1, 14 do
+			local d = Instance.new("Frame")
+			local s = math.random(3, 6)
+			d.Size = UDim2.fromOffset(s, s)
+			d.BackgroundColor3 = Color3.new(0, 0, 0)
+			d.BackgroundTransparency = math.random(10, 40) / 100
+			d.BorderSizePixel = 0
+			d.ZIndex = 0
+			local dc = Instance.new("UICorner")
+			dc.CornerRadius = UDim.new(1, 0)
+			dc.Parent = d
+			d.Parent = fx
+			dots[i] = { f = d, x = math.random(), y = math.random(), v = 0.06 + math.random() * 0.14, w = math.random() * 6.28 }
+		end
+		local t = 0
+		Lib:GiveSignal(RunService.Heartbeat:Connect(function(dt)
+			local tab = Lib.ActiveTab
+			local btn = tab and tab.Button
+			if not btn or not btn.Parent then fx.Visible = false return end
+			if fx.Parent ~= btn then fx.Parent = btn end
+			fx.Visible = true
+			t = t + dt
+			for _, p in ipairs(dots) do
+				p.x = p.x + p.v * dt
+				if p.x > 1.05 then p.x = -0.05 p.y = math.random() end
+				p.f.Position = UDim2.fromScale(p.x, math.clamp(p.y + math.sin(t * 2 + p.w) * 0.08, 0.05, 0.92))
+			end
+		end))
+		Lib:OnUnload(function() pcall(function() fx:Destroy() end) end)
+	end
+	function WU_BG.apply(Lib, Win)
+		theme(Lib)
+		local ok, err = pcall(function() Win:SetBackgroundImage(WU_BG_URL) end)
+		if not ok then warn("[巫] 背景图设置失败:", err) return end
+		overlay = findOverlay(Lib)
+		pcall(function()
+			own = Instance.new("ImageLabel")
+			own.Name = "WuBG"
+			own.Active = false
+			own.BackgroundTransparency = 1
+			own.Image = overlay and overlay.Image or ""
+			own.ImageTransparency = 1 - ALPHA
+			own.ScaleType = Enum.ScaleType.Crop
+			own.Size = UDim2.fromScale(1, 1)
+			own.ZIndex = 0
+			local c = Instance.new("UICorner")
+			c.CornerRadius = UDim.new(0, Lib.CornerRadius or 16)
+			c.Parent = own
+			own.Parent = Win.MainFrame
+		end)
+		if overlay then overlay.ImageTransparency = 1 end
+	end
+	function WU_BG.tab(Lib, Win)
+		pcall(function() sweep(Win) end)
+		pcall(function() tabFx(Lib) end)
+		-- 窗口隐藏时控件尺寸为 0，首次显示/切页后补扫一次，之后每秒补扫新出现的控件
+		pcall(function()
+			local RunService = game:GetService("RunService")
+			local acc, last = 0, nil
+			Lib:GiveSignal(RunService.Heartbeat:Connect(function(dt)
+				local main = Win.MainFrame
+				if not main or not main.Visible then last = nil return end
+				acc = acc + dt
+				if Lib.ActiveTab ~= last or acc >= 1 then
+					last = Lib.ActiveTab
+					acc = 0
+					sweep(Win)
+				end
+			end))
+		end)
+	end
+end    local Window = Obsidian:CreateWindow({
         Title = "不要停下",
         Footer = "驾驶 / 透视 / 画面 / 杂项 / 传送 / 趣味",
         NotifySide = "Right",
@@ -1335,6 +1457,7 @@ local obsOkay, obsErr = pcall(function()
     pcall(function()
         Window:SetCornerRadius(16)
     end)
+    WU_BG.apply(Obsidian, Window)
 
     local function gstat(name)
         local f = getgenv()[name]
@@ -1519,6 +1642,8 @@ local obsOkay, obsErr = pcall(function()
     gfun2:AddSlider("FUN_BouncePow", { Text = "弹跳力度", Default = 35, Min = 10, Max = 80, Rounding = 0, Compact = true,
         Callback = function(v) local f=getgenv()._FUN_BOUNCE_POWER; if type(f)=="function" then pcall(f, v) end end })
     LB.FunStat = gfun2:AddLabel("FUN_Stat", { Text = "全部关闭", DoesWrap = true })
+
+    WU_BG.tab(Obsidian, Window)
 
     -- UI 刷新（8Hz 节流）
     local lastUi = 0
