@@ -17,7 +17,7 @@
     Tab11 通用工具 : 无限跳 / 穿墙Noclip / 一键回城
     Tab12 数据总览  : 实时Tokens/Gems/KO/胜场/在线时长 + 全状态聚合
     Tab13 数据美化  : 本地改写HUD的击杀/Tokens/钻石/鸡腿为任意值(纯视觉炫耀,不改服务端)
-    Tab14 杀戮光环  : 原地不动,半径内敌人持续受伤害(城市模式即可测,无需僵尸)
+    Tab14 自动攻击  : 原地不动,半径内人偶/僵尸持续受伤害(城市/僵尸/沙盒通用)
 
   —— 机制（反编译源码 + 实测确认）——
   打怪  : require Client.Fists/Aim，传送目标前2m + Face + Press/Release，4拳KO
@@ -1563,9 +1563,27 @@ do
     local Fists=require(lp.PlayerScripts.Client.Fists)
     local cam=workspace.CurrentCamera
     local ws=workspace
+    -- ★ 动物类技能走键盘按键：VirtualInputManager + Keybinds 当前键位（支持玩家改键）
+    local VIM=game:GetService("VirtualInputManager")
+    local KB=nil; pcall(function() KB=require(game.ReplicatedStorage.Shared.Keybinds) end)
     local CFG={height=6,useSkill=true,cleanPopup=true,swing=0.4,release=0.15,skillGap=0.15,
         skillCheck=0.1,roleCheck=0.8}
-    local S={run=false,kills=0,hits=0,skills=0,downs=0,restarts=0,popups=0,target=nil,last="待机",_gen=0,skillSet="无"}
+    local S={run=false,kills=0,hits=0,skills=0,downs=0,restarts=0,popups=0,target=nil,last="待机",_gen=0,skillSet="无",isAnimal=false}
+    -- 动物类按键触发：从 Keybinds 动态读当前键码，press=按下 delay 后松开（模仿人手）
+    local keyLast={}
+    local function keyPress(action,dur)
+        local now=os.clock()
+        if (keyLast[action] or 0)+0.35>now then return false end  -- 节流：同技能最短0.35s，避免狂按
+        local kc=nil
+        pcall(function() if KB then kc=KB.Key(action) end end)
+        if not kc then return false end
+        keyLast[action]=now
+        pcall(function()
+            VIM:SendKeyEvent(true,kc,false,game)
+            task.delay(dur or 0.12,function() pcall(function() VIM:SendKeyEvent(false,kc,false,game) end) end)
+        end)
+        return true
+    end
     ZOMB._S=S;ZOMB._CFG=CFG
     -- 通用技能探测（2026-11-29 二次修复）：
     --   ★ 字段真相（反编译 + 客户端实测确认）：
@@ -1632,25 +1650,49 @@ do
         -- ★ 当前角色 = equipped（与屏幕技能栏一致）；Kit、静态power 仅兜底
         local equipped=tostring(st.equipped or "")
         local kit=tostring(lp.Character and lp.Character:GetAttribute("Kit") or "")
-        -- ★ equipped/Kit 才是"当前真正装备的角色"；powers[power] 是静态列表(与当前角色无关)，
-        --   绝不可兜底——否则 equipped=None 时误报技能组，Press 被服务端拒绝 = "检测到技能组不用技能"。
-        local cand={};local function addc(n) if n and n~="" and n~="None" then cand[#cand+1]=n end end
-        addc(equipped);addc(kit)
+        local animalKit=tostring(lp.Character and lp.Character:GetAttribute("AnimalKit") or "")
+        -- ★ 动物类（Tyrannosaurus 等）：无独立 Client 技能模块，但屏幕有 MOVE1/2/3 按钮，
+        --   技能走键盘 E/F/R（Keybinds.Key），由 VirtualInputManager 触发，服务端认。
+        --   实测 AnimalRexRoarBreath/Blast、Gore 反馈 → 动物类技能可用，走按键路径。
+        S.isAnimal=(animalKit~="" and animalKit~="nil" and animalKit~="None")
         local list={};local used=""
-        for _,nm in ipairs(cand) do
-            local keys,u=normFind(PC,nm)
-            if keys then
-                for _,e in ipairs(keys) do list[#list+1]={obj=e.obj,label=e.k} end
-                used=u;break
+        if S.isAnimal then
+            -- 动物类：读取当前角色实际拥有的 MOVE 按钮（最多3个），构造按键技能条目
+            local tb=lp.PlayerGui:FindFirstChild("TouchButtons")
+            local tb2=tb and tb:FindFirstChild("TouchButtons")
+            local n=0
+            for i=1,3 do
+                local btn=tb2 and tb2:FindFirstChild("MOVE"..i)
+                local label=btn and btn:FindFirstChild("MoveName")
+                local nm=label and label.Text or ""
+                if nm~="" then
+                    n=n+1
+                    list[#list+1]={obj=nil,label=nm,keyAction="Move"..i,key=true}
+                end
+            end
+            used=animalKit.."/键盘"
+        else
+            -- ★ equipped/Kit 才是"当前真正装备的角色"；powers[power] 是静态列表(与当前角色无关)，
+            --   绝不可兜底——否则 equipped=None 时误报技能组，Press 被服务端拒绝 = "检测到技能组不用技能"。
+            local cand={};local function addc(n) if n and n~="" and n~="None" then cand[#cand+1]=n end end
+            addc(equipped);addc(kit)
+            for _,nm in ipairs(cand) do
+                local keys,u=normFind(PC,nm)
+                if keys then
+                    for _,e in ipairs(keys) do list[#list+1]={obj=e.obj,label=e.k} end
+                    used=u;break
+                end
             end
         end
         SKILLS=list
-        -- 复合角色签名：equipped/power/能力名/Kit/角色模型 任一变化即视为换角色
+        -- 复合角色签名：equipped/power/能力名/Kit/AnimalKit/角色模型 任一变化即视为换角色
         local st2=PS.state or {}
         S.lastEquipped=equipped
-        S.lastSig=equipped.."|"..tostring(st2.power or "").."|"..kit.."|"..tostring(lp.Character or "")
-        S.skillSet=(#list>0) and (equipped.."/"..used.."("..#list.."技能)")
-            or ((equipped=="" or equipped=="None") and "未装备角色(无技能)" or ("equipped("..equipped..")无适配技能"))
+        S.lastSig=equipped.."|"..tostring(st2.power or "").."|"..kit.."|"..animalKit.."|"..tostring(lp.Character or "")
+        -- 动物类用真实 AnimalKit 名显示（equipped 在换动物后可能滞后），技能名取屏幕实时 MOVE 按钮
+        local shown=S.isAnimal and animalKit or equipped
+        S.skillSet=(#list>0) and (shown.."/"..used.."("..#list.."技能)")
+            or ((shown=="" or shown=="None") and "未装备角色(无技能)" or (shown.."无适配技能"))
         return list
     end
     detectSkills()
@@ -1688,6 +1730,17 @@ do
     local function castSkills(tp)
         if not CFG.useSkill or #SKILLS==0 then return end
         pcall(function() cam.CFrame=CFrame.lookAt(cam.CFrame.Position,tp) end)
+        if S.isAnimal then
+            -- 动物类：技能走键盘按键（E/F/R），无需 Pick 目标，直接依次按
+            for _,sk in ipairs(SKILLS) do
+                aimHold(tp,0.3)
+                if keyPress(sk.keyAction,CFG.release) then
+                    S.skills=S.skills+1;S.last="技能:"..sk.label
+                end
+                task.wait(CFG.skillGap)
+            end
+            return
+        end
         for _,sk in ipairs(SKILLS) do
             local o=sk.obj
             local ok,cd=pcall(function() return o.Cooldown() end)
@@ -1759,15 +1812,25 @@ do
                     local tp=m and m.Parent and torso(m)
                     if tp then
                         pcall(function() cam.CFrame=CFrame.lookAt(cam.CFrame.Position,tp.Position) end)
-                        for _,sk in ipairs(SKILLS) do
-                            local o=sk.obj
-                            local ok,cd=pcall(function() return o.Cooldown() end)
-                            if ok and (not cd or cd<=0) then
-                                aimHold(tp.Position,0.5)
-                                pcall(function() o.Press() end)
-                                S.skills=S.skills+1;S.last="技能:"..sk.label
+                        if S.isAnimal then
+                            -- 动物类：走键盘按键（E/F/R），由 CD 节流避免狂按
+                            for _,sk in ipairs(SKILLS) do
+                                if keyPress(sk.keyAction,CFG.release) then
+                                    S.skills=S.skills+1;S.last="技能:"..sk.label
+                                end
                                 task.wait(CFG.skillGap)
-                                pcall(function() o.Release() end)
+                            end
+                        else
+                            for _,sk in ipairs(SKILLS) do
+                                local o=sk.obj
+                                local ok,cd=pcall(function() return o.Cooldown() end)
+                                if ok and (not cd or cd<=0) then
+                                    aimHold(tp.Position,0.5)
+                                    pcall(function() o.Press() end)
+                                    S.skills=S.skills+1;S.last="技能:"..sk.label
+                                    task.wait(CFG.skillGap)
+                                    pcall(function() o.Release() end)
+                                end
                             end
                         end
                     end
@@ -1831,20 +1894,21 @@ do
 end
 
 ----------------------------------------------------------------------
--- Tab14: 杀戮光环（人站原地，范围内敌人持续受伤害）
+-- Tab14: 自动攻击（原地光环，范围内的人偶和僵尸持续受伤害；不切模式、不追踪）
 --   机制：反编译确认客户端上报 M1Hits 有服务端校验（伪造/超距 = 0 伤）。
---   真·光环：不传送、不压位；玩家站原地，对范围内每只敌人上报一次合法命中。
+--   原地攻击：不传送、不追踪、不压位；玩家站原地，对范围内每只目标上报一次合法命中。
 --   服务端按"玩家到目标躯干距离"校验：约 3m 内稳定掉伤（实测 9 伤/次），超过 ~8m 记 0 伤。
---   故 UI 半径上限收到 10m、有效射程标 3m，与服务端校验一致；城市模式直接可测。
+--   故 UI 半径上限收到 10m、有效射程标 3m，与服务端校验一致；人偶/僵尸通用。
 ----------------------------------------------------------------------
 local AURA={}
 do
-    -- 真·光环：人站原地，不传送、不压位；城市 / 僵尸 / 沙盒模式通用。
+    -- 自动攻击：人站原地，不传送、不追踪、不压位；半径内的人偶和僵尸一律自动打。
     -- 机制：对范围内敌人上报 M1Hits 命中，服务端按"玩家到目标距离"校验并扣血。
     -- 实测铁证：原地不动上报 2m/3.3m 目标 → 各掉 9 伤；8.4m/14.4m → 0 伤（距离校验）。
     -- 合法时序：M1(随机counter) 建立出拳事件 → 短延迟 → M1Hits(同counter, 命中部位列表)。
-    -- 城市敌人判定：不苛求 Health 属性（部分 ragdoll 无该属性），以 KO/Loose 为存活准绳。
+    -- 敌人判定：人偶 / 僵尸都在 workspace.Ragdolls，以 KO/Loose 为存活准绳，不苛求 Health 属性。
     local ws=workspace
+    local cam=workspace.CurrentCamera
     local CFG={radius=3,interval=0.2,useSkill=false,useFist=true,skillCheck=0.1,roleCheck=0.8}
     local S={on=false,hits=0,skills=0,kills=0,_gen=0,last="待机",inRange=0,err=""}
     local SKILLS={}
@@ -1907,7 +1971,7 @@ do
         S.last=((eq=="" or eq=="None") and "未装备角色(无技能)" or ("技能集:"..eq.."("..#list..")"))
         return list
     end
-    -- 一次光环脉冲：原地不动，对范围内全部敌人上报命中（服务端按距离扣血）
+    -- 一次自动攻击脉冲：原地不动，对范围内全部目标（人偶/僵尸）上报命中（服务端按距离扣血）
     local function pulse()
         local r=root()
         if not r then S.inRange=0;return 0 end
@@ -1945,7 +2009,7 @@ do
         return #hits
     end
     function AURA.start()
-        if S.on then return "光环已在运行" end
+        if S.on then return "自动攻击已在运行" end
         if ZOMB and ZOMB._S and ZOMB._S.run then return "请先关闭僵尸刷(两者会抢目标)" end
         task.spawn(detect)   -- 技能探测放后台，不阻塞开环（伤害来自M1Hits，与技能无关）
         S.on=true;S._gen=S._gen+1;local gen=S._gen
@@ -2010,7 +2074,7 @@ do
                 task.wait(CFG.interval)
             end
         end)
-        S.last="真光环已启动(原地R="..CFG.radius..")"
+        S.last="自动攻击已启动(原地R="..CFG.radius..")"
         return S.last
     end
     function AURA.stop()
@@ -2020,12 +2084,12 @@ do
     function AURA.setInterval(n) CFG.interval=math.max(0.12,math.min(2,tonumber(n) or 0.2));return "间隔="..CFG.interval end
     function AURA.setSkill(v)
         if v and #SKILLS==0 then detect() end
-        CFG.useSkill=v and true or false;return "光环技能="..tostring(CFG.useSkill).." 技能数="..#SKILLS
+        CFG.useSkill=v and true or false;return "技能辅助="..tostring(CFG.useSkill).." 技能数="..#SKILLS
     end
     function AURA.setSkillCheck(n) CFG.skillCheck=math.max(0.05,math.min(1,tonumber(n) or 0.1));return "技能检测间隔="..CFG.skillCheck.."s" end
     function AURA.setRoleCheck(n) CFG.roleCheck=math.max(0.2,math.min(5,tonumber(n) or 0.8));return "角色重检间隔="..CFG.roleCheck.."s" end
-    function AURA.setFist(v) CFG.useFist=v and true or false;return "范围命中="..tostring(CFG.useFist) end
-    function AURA.setHeight(n) return "真光环无需悬停(原地生效)" end
+    function AURA.setFist(v) CFG.useFist=v and true or false;return "自动攻击="..tostring(CFG.useFist) end
+    function AURA.setHeight(n) return "原地自动攻击，无需悬停" end
     function AURA.detect() return detect() end
     function AURA.status()
         return string.format("运行=%s 半径=%dm(有效约3m) 范围内=%d 命中=%d 技能=%d 检测=%.2f/%.1fs [%s]%s",
@@ -2044,7 +2108,7 @@ getgenv()._HUB={_loaded=true,npc=NPC,upg=UPG,reward=REWARD,mode=MODE,char=CHAR,z
             "【僵尸】"..ZOMB.status(),"【性能】"..PERF.status(),
             "【开包】"..PACK.status(),"【装备】"..EQUIP.status(),"【试炼】"..PROG.status(),
             "【通用】"..UTIL.status(),"【数据】"..INFO.text(),"【美化】"..BEAUTY.status(),
-            "【光环】"..AURA.status()},"\n")
+            "【自动攻击】"..AURA.status()},"\n")
     end,
     shutdown=function(fromUI)
         for _,m in ipairs({NPC,UPG,REWARD,ZOMB,PACK,PERF,AURA}) do pcall(m.stop) end
@@ -2425,16 +2489,16 @@ do
     loopUI(0.6,function() L:SetText(BEAUTY.status()) end)
 end
 
--- ===== 杀戮光环 =====
+-- ===== 自动攻击（原地杀戮光环，人偶/僵尸通用）=====
 do
-    local tab=Window:AddTab("杀戮光环","flame")
-    local g=tab:AddGroupbox({Side="Left",Name="光环"})
+    local tab=Window:AddTab("自动攻击","flame")
+    local g=tab:AddGroupbox({Side="Left",Name="自动攻击"})
     local L=g:AddLabel("A_State",{Text="-",DoesWrap=true})
-    g:AddToggle("A_On",{Text="开启光环",Default=false,Callback=function(v)
+    g:AddToggle("A_On",{Text="开启自动攻击",Default=false,Callback=function(v)
         if v then notify(AURA.start()) else notify(AURA.stop()) end
         syncToggle("A_On",AURA._S.on)
     end})
-    g:AddToggle("A_Fist",{Text="真实出拳(伤害来源)",Default=true,Callback=function(v) AURA.setFist(v) end})
+    g:AddToggle("A_Fist",{Text="范围命中(伤害来源)",Default=true,Callback=function(v) AURA.setFist(v) end})
     g:AddToggle("A_Skill",{Text="角色技能辅助",Default=false,Callback=function(v) AURA.setSkill(v) end})
     g:AddDivider()
     g:AddButton({Text="重新探测当前角色技能",Func=function() AURA.detect();notify(AURA._S.last) end})
