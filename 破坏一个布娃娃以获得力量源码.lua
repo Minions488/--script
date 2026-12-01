@@ -755,7 +755,7 @@ do
         S.koStart=koVal();S.koNow=S.koStart;S.phase="启动";S.lastResult="启动"
         task.spawn(loop,S._gen); return "打怪捡物已启动"
     end
-    function NPC.stop() S.on=false;S._gen=S._gen+1;pcall(function() Fists.Release() end);return "已停止" end
+    function NPC.stop() S.on=false;S.running=false;S._gen=S._gen+1;pcall(function() Fists.Release() end);return "已停止" end
     function NPC.status()
         return table.concat({"on="..tostring(S.on),"phase="..S.phase,"kills="..S.kills,
             "picked="..S.picked,"pickFail="..S.pickFails,"swings="..S.swings,
@@ -1521,7 +1521,8 @@ do
     local Fists=require(lp.PlayerScripts.Client.Fists)
     local cam=workspace.CurrentCamera
     local ws=workspace
-    local CFG={height=6,useSkill=true,cleanPopup=true,swing=0.4,release=0.15,skillGap=0.15}
+    local CFG={height=6,useSkill=true,cleanPopup=true,swing=0.4,release=0.15,skillGap=0.15,
+        skillCheck=0.1,roleCheck=0.8}
     local S={run=false,kills=0,hits=0,skills=0,downs=0,restarts=0,popups=0,target=nil,last="待机",_gen=0,skillSet="无"}
     ZOMB._S=S;ZOMB._CFG=CFG
     -- 通用技能探测（2026-11-29 二次修复）：
@@ -1546,40 +1547,68 @@ do
         ["Zero Gravity"]="ZeroGravity",
         ["Void Eyes"]="Void",
     }
+    -- 名字归一化：剥离空格/标点并小写（"Mecha Spider"→"mechaspider"），解决带空格能力名匹配不到 Client 模块
+    local function normName(x) return (tostring(x or ""):gsub("[^%w]",""):lower()) end
+    local MODIDX=nil
+    local function normFind(PC,name)
+        -- 三级匹配：① 原精确名 ② ALIAS 别名 ③ 归一化名（含 Moves 兜底）
+        local function tryLoad(n)
+            local m=PC:FindFirstChild(n)
+            if not m then return nil end
+            local ok,mod=pcall(function() return require(m) end)
+            if ok and type(mod)=="table" then
+                local keys={}
+                for k,v in pairs(mod) do
+                    if type(v)=="table" and type(v.Press)=="function" and type(v.Cooldown)=="function" then
+                        keys[#keys+1]={k=tostring(k),obj=v}
+                    end
+                end
+                if #keys>0 then table.sort(keys,function(a,b) return a.k<b.k end) return keys,n end
+            end
+            return nil
+        end
+        local keys,used=tryLoad(ALIAS[name] or name)
+        if keys then return keys,used end
+        keys,used=tryLoad(name)
+        if keys then return keys,used end
+        if not MODIDX then
+            MODIDX={}
+            for _,m in ipairs(PC:GetChildren()) do
+                if m:IsA("ModuleScript") then local k=normName(m.Name);if not MODIDX[k] then MODIDX[k]=m.Name end end
+            end
+        end
+        local nk=normName(name)
+        local real=MODIDX[nk]
+        if real then keys,used=tryLoad(real);if keys then return keys,used end end
+        local mv=MODIDX[nk.."moves"]
+        if mv then keys,used=tryLoad(mv);if keys then return keys,used end end
+        return nil,nil
+    end
     local function detectSkills()
         local PC=lp.PlayerScripts.Client
         local st=PS.state or {}
         -- ★ 当前角色 = equipped（与屏幕技能栏一致）；Kit、静态power 仅兜底
         local equipped=tostring(st.equipped or "")
         local kit=tostring(lp.Character and lp.Character:GetAttribute("Kit") or "")
-        local powerName=tostring((st.powers and st.powers[st.power]) or "")
+        -- ★ equipped/Kit 才是"当前真正装备的角色"；powers[power] 是静态列表(与当前角色无关)，
+        --   绝不可兜底——否则 equipped=None 时误报技能组，Press 被服务端拒绝 = "检测到技能组不用技能"。
         local cand={};local function addc(n) if n and n~="" and n~="None" then cand[#cand+1]=n end end
-        addc(ALIAS[equipped] or equipped);addc(equipped)
-        addc(ALIAS[kit] or kit);addc(kit)
-        addc(ALIAS[powerName] or powerName);addc(powerName)
+        addc(equipped);addc(kit)
         local list={};local used=""
-        for _,mn in ipairs(cand) do
-            local m=PC:FindFirstChild(mn)
-            if m then
-                local ok,mod=pcall(function() return require(m) end)
-                if ok and type(mod)=="table" then
-                    local keys={}
-                    for k,v in pairs(mod) do
-                        if type(v)=="table" and type(v.Press)=="function" and type(v.Cooldown)=="function" then
-                            keys[#keys+1]={k=tostring(k),obj=v}
-                        end
-                    end
-                    if #keys>0 then
-                        table.sort(keys,function(a,b) return a.k<b.k end)
-                        for _,e in ipairs(keys) do list[#list+1]={obj=e.obj,label=e.k} end
-                        used=mn;break
-                    end
-                end
+        for _,nm in ipairs(cand) do
+            local keys,u=normFind(PC,nm)
+            if keys then
+                for _,e in ipairs(keys) do list[#list+1]={obj=e.obj,label=e.k} end
+                used=u;break
             end
         end
         SKILLS=list
+        -- 复合角色签名：equipped/power/能力名/Kit/角色模型 任一变化即视为换角色
+        local st2=PS.state or {}
+        S.lastEquipped=equipped
+        S.lastSig=equipped.."|"..tostring(st2.power or "").."|"..kit.."|"..tostring(lp.Character or "")
         S.skillSet=(#list>0) and (equipped.."/"..used.."("..#list.."技能)")
-            or ("equipped("..equipped..")无适配技能")
+            or ((equipped=="" or equipped=="None") and "未装备角色(无技能)" or ("equipped("..equipped..")无适配技能"))
         return list
     end
     detectSkills()
@@ -1602,7 +1631,18 @@ do
         end
         return best
     end
-    -- 自动放技能：相机对准目标 + CD 就绪的当前角色(equipped)真实技能全部 Press
+    -- 技能 Fire 在 Ability.Press 内经 task.delay(Release/Speed) 延迟执行，且 Fire 内部用
+    -- Aim.Pick 从"屏幕中心/鼠标位置"投影选目标；延迟窗口内相机若偏离，Pick 返回 nil →
+    -- 服务端拒绝 → 表现为"检测到技能组但不用技能"。故 Press 后持续保持瞄准覆盖该窗口。
+    local function aimHold(tp,dur)
+        local untilT=os.clock()+(dur or 0.5)
+        task.spawn(function()
+            while os.clock()<untilT do
+                pcall(function() cam.CFrame=CFrame.lookAt(cam.CFrame.Position,tp) end)
+                task.wait(0.03)
+            end
+        end)
+    end
     local function castSkills(tp)
         if not CFG.useSkill or #SKILLS==0 then return end
         pcall(function() cam.CFrame=CFrame.lookAt(cam.CFrame.Position,tp) end)
@@ -1610,6 +1650,7 @@ do
             local o=sk.obj
             local ok,cd=pcall(function() return o.Cooldown() end)
             if ok and (not cd or cd<=0) then
+                aimHold(tp,0.5)  -- 覆盖 Fire 延迟窗口，保证 Pick 命中目标
                 pcall(function() o.Press() end)
                 S.skills=S.skills+1;S.last="技能:"..sk.label
                 task.wait(CFG.skillGap)
@@ -1657,6 +1698,41 @@ do
                 task.wait(0.03)
             end
         end)
+        -- 常驻线程3：自动重检当前角色技能（复合签名变化即重匹配）
+        task.spawn(function()
+            while S.run and gen==S._gen do
+                local st=PS.state or {}
+                local eq=tostring(st.equipped or "")
+                local kit=tostring(lp.Character and lp.Character:GetAttribute("Kit") or "")
+                local sig=eq.."|"..tostring(st.power or "").."|"..kit.."|"..tostring(lp.Character or "")
+                if sig~=S.lastSig then detectSkills() end
+                task.wait(CFG.roleCheck)
+            end
+        end)
+        -- 常驻线程4：高频技能CD检测，就绪立即释放（不跟出拳慢循环，降低触发延迟）
+        task.spawn(function()
+            while S.run and gen==S._gen do
+                if CFG.useSkill and #SKILLS>0 then
+                    local m=S.target
+                    local tp=m and m.Parent and torso(m)
+                    if tp then
+                        pcall(function() cam.CFrame=CFrame.lookAt(cam.CFrame.Position,tp.Position) end)
+                        for _,sk in ipairs(SKILLS) do
+                            local o=sk.obj
+                            local ok,cd=pcall(function() return o.Cooldown() end)
+                            if ok and (not cd or cd<=0) then
+                                aimHold(tp.Position,0.5)
+                                pcall(function() o.Press() end)
+                                S.skills=S.skills+1;S.last="技能:"..sk.label
+                                task.wait(CFG.skillGap)
+                                pcall(function() o.Release() end)
+                            end
+                        end
+                    end
+                end
+                task.wait(CFG.skillCheck)
+            end
+        end)
         -- 主循环：锁定一个目标连续打（KO才换），避免每拳换目标导致效率暴跌
         task.spawn(function()
             while S.run and gen==S._gen do
@@ -1699,13 +1775,15 @@ do
     function ZOMB.reset() S.kills=0;S.hits=0;S.skills=0;S.downs=0;S.restarts=0;S.popups=0;return "已重置" end
     function ZOMB.setHeight(n) CFG.height=math.max(4,math.min(10,tonumber(n) or 6));return "悬停高度="..CFG.height end
     function ZOMB.setSkill(v)
-        if #SKILLS==0 then return "当前角色无适配技能("..S.skillSet..")" end
-        CFG.useSkill=v and true or false;return "自动技能="..tostring(CFG.useSkill)
+        if v and #SKILLS==0 then detectSkills() end
+        CFG.useSkill=v and true or false;return "自动技能="..tostring(CFG.useSkill).." 技能数="..#SKILLS
     end
+    function ZOMB.setSkillCheck(n) CFG.skillCheck=math.max(0.05,math.min(1,tonumber(n) or 0.1));return "技能检测间隔="..CFG.skillCheck.."s" end
+    function ZOMB.setRoleCheck(n) CFG.roleCheck=math.max(0.2,math.min(5,tonumber(n) or 0.8));return "角色重检间隔="..CFG.roleCheck.."s" end
     function ZOMB.setPopupClean(v) CFG.cleanPopup=v and true or false;return "关弹窗="..tostring(CFG.cleanPopup) end
     function ZOMB.status()
-        return string.format("运行=%s 击倒=%d 出拳=%d 技能=%d 倒地=%d 重开=%d 关窗=%d 高度=%dm 技能集=%s 波次=%s 剩余=%s 状态=%s [%s]",
-            tostring(S.run),S.kills,S.hits,S.skills,S.downs,S.restarts,S.popups,CFG.height,S.skillSet,
+        return string.format("运行=%s 击倒=%d 出拳=%d 技能=%d 倒地=%d 重开=%d 关窗=%d 高度=%dm 技能集=%s 检测=%.2f/%.1fs 波次=%s 剩余=%s 状态=%s [%s]",
+            tostring(S.run),S.kills,S.hits,S.skills,S.downs,S.restarts,S.popups,CFG.height,S.skillSet,CFG.skillCheck,CFG.roleCheck,
             tostring(ws:GetAttribute("ZombieWave")),tostring(ws:GetAttribute("ZombieLeft")),state(),S.last)
     end
 end
@@ -1725,7 +1803,7 @@ do
     -- 合法时序：M1(随机counter) 建立出拳事件 → 短延迟 → M1Hits(同counter, 命中部位列表)。
     -- 城市敌人判定：不苛求 Health 属性（部分 ragdoll 无该属性），以 KO/Loose 为存活准绳。
     local ws=workspace
-    local CFG={radius=3,interval=0.2,useSkill=false,useFist=true}
+    local CFG={radius=3,interval=0.2,useSkill=false,useFist=true,skillCheck=0.1,roleCheck=0.8}
     local S={on=false,hits=0,skills=0,kills=0,_gen=0,last="待机",inRange=0,err=""}
     local SKILLS={}
     local ALIAS={EMIYA="BladeWorks",Arthur="Excalibur",["Anti-Magic"]="Asta",Magic="Wizard",
@@ -1734,35 +1812,57 @@ do
     AURA._S=S;AURA._CFG=CFG
     local function root() return lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") end
     local function torso(m) return m and (m:FindFirstChild("Torso") or m:FindFirstChild("HumanoidRootPart")) end
+    local function normName(x) return (tostring(x or ""):gsub("[^%w]",""):lower()) end
+    local MODIDX=nil
+    local function normFind(name)
+        local PC=lp.PlayerScripts.Client
+        local function tryLoad(n)
+            local m=PC:FindFirstChild(n);if not m then return nil end
+            local ok,mod=pcall(function() return require(m) end)
+            if ok and type(mod)=="table" then
+                local keys={}
+                for k,v in pairs(mod) do
+                    if type(v)=="table" and type(v.Press)=="function" and type(v.Cooldown)=="function" then
+                        keys[#keys+1]={k=tostring(k),o=v}
+                    end
+                end
+                if #keys>0 then table.sort(keys,function(a,b)return a.k<b.k end) return keys end
+            end
+            return nil
+        end
+        local keys=tryLoad(ALIAS[name] or name);if keys then return keys end
+        keys=tryLoad(name);if keys then return keys end
+        if not MODIDX then
+            MODIDX={}
+            for _,m in ipairs(PC:GetChildren()) do
+                if m:IsA("ModuleScript") then local k=normName(m.Name);if not MODIDX[k] then MODIDX[k]=m.Name end end
+            end
+        end
+        local nk=normName(name)
+        keys=MODIDX[nk] and tryLoad(MODIDX[nk]);if keys then return keys end
+        local mv=MODIDX[nk.."moves"];keys=mv and tryLoad(mv);if keys then return keys end
+        return nil
+    end
     local function detect()
         local st=PS.state or {}
         local eq=tostring(st.equipped or "")
         local kit=tostring(lp.Character and lp.Character:GetAttribute("Kit") or "")
-        local pn=tostring((st.powers and st.powers[st.power]) or "")
+        -- ★ 只认 equipped/Kit（当前装备角色）；powers[power] 静态列表不可兜底，否则未装备时误报技能组
         local cand={};local function addc(n) if n and n~="" and n~="None" then cand[#cand+1]=n end end
-        addc(ALIAS[eq] or eq);addc(eq);addc(ALIAS[kit] or kit);addc(kit);addc(ALIAS[pn] or pn);addc(pn)
+        addc(eq);addc(kit)
         local list={}
-        for _,mn in ipairs(cand) do
-            local m=lp.PlayerScripts.Client:FindFirstChild(mn)
-            if m then
-                local ok,mod=pcall(function() return require(m) end)
-                if ok and type(mod)=="table" then
-                    local keys={}
-                    for k,v in pairs(mod) do
-                        if type(v)=="table" and type(v.Press)=="function" and type(v.Cooldown)=="function" then
-                            keys[#keys+1]={k=tostring(k),o=v}
-                        end
-                    end
-                    if #keys>0 then
-                        table.sort(keys,function(a,b)return a.k<b.k end)
-                        for _,e in ipairs(keys) do list[#list+1]={obj=e.o,label=e.k} end
-                        break
-                    end
-                end
+        for _,nm in ipairs(cand) do
+            local keys=normFind(nm)
+            if keys then
+                for _,e in ipairs(keys) do list[#list+1]={obj=e.o,label=e.k} end
+                break
             end
         end
         SKILLS=list
-        S.last="技能集:"..eq.."("..#list..")"
+        S.lastEquipped=eq
+        -- 复合角色签名：equipped/power/能力名/Kit/角色模型 任一变化即视为换角色
+        S.lastSig=eq.."|"..tostring(st.power or "").."|"..kit.."|"..tostring(lp.Character or "")
+        S.last=((eq=="" or eq=="None") and "未装备角色(无技能)" or ("技能集:"..eq.."("..#list..")"))
         return list
     end
     -- 一次光环脉冲：原地不动，对范围内全部敌人上报命中（服务端按距离扣血）
@@ -1800,18 +1900,6 @@ do
             local okHits=pcall(function() Net.M1Hits:FireServer(counter,hits) end)
             if okM1 and okHits then S.hits=S.hits+#hits end
         end
-        -- 技能辅助（可选，默认关；原地释放不传送）
-        if CFG.useSkill and #SKILLS>0 then
-            for _,sk in ipairs(SKILLS) do
-                local ok,cd=pcall(function() return sk.obj.Cooldown() end)
-                if ok and (not cd or cd<=0) then
-                    pcall(function() sk.obj.Press() end)
-                    task.wait(0.05)
-                    pcall(function() sk.obj.Release() end)
-                    S.skills=S.skills+1
-                end
-            end
-        end
         return #hits
     end
     function AURA.start()
@@ -1819,6 +1907,60 @@ do
         if ZOMB and ZOMB._S and ZOMB._S.run then return "请先关闭僵尸刷(两者会抢目标)" end
         task.spawn(detect)   -- 技能探测放后台，不阻塞开环（伤害来自M1Hits，与技能无关）
         S.on=true;S._gen=S._gen+1;local gen=S._gen
+        -- 自动重检当前角色技能（复合签名变化即重匹配）
+        task.spawn(function()
+            while S.on and gen==S._gen do
+                local st=PS.state or {}
+                local eq=tostring(st.equipped or "")
+                local kit=tostring(lp.Character and lp.Character:GetAttribute("Kit") or "")
+                local sig=eq.."|"..tostring(st.power or "").."|"..kit.."|"..tostring(lp.Character or "")
+                if sig~=S.lastSig then detect() end
+                task.wait(CFG.roleCheck)
+            end
+        end)
+        -- 高频技能CD检测，就绪立即释放（技能 Fire 内部靠 Aim.Pick 从屏幕中心选目标，
+        -- 必须先把相机对准敌人并在 Fire 延迟窗口内保持，否则 Pick 返回 nil → 服务端拒绝）
+        task.spawn(function()
+            while S.on and gen==S._gen do
+                if CFG.useSkill and #SKILLS>0 then
+                    -- 找范围内最近敌人作为瞄准点
+                    local r=root();local aimPt=nil
+                    if r then
+                        local rag=ws:FindFirstChild("Ragdolls")
+                        local best,bd=nil,math.huge
+                        if rag then for _,m in ipairs(rag:GetChildren()) do
+                            if m:IsA("Model") and m:GetAttribute("KO")~=true and m:GetAttribute("Loose")~=true then
+                                local t=torso(m)
+                                if t then local d=(t.Position-r.Position).Magnitude;if d<bd then bd=d;best=t end end
+                            end
+                        end end
+                        if best then aimPt=best.Position end
+                    end
+                    if aimPt then
+                        pcall(function() cam.CFrame=CFrame.lookAt(cam.CFrame.Position,aimPt) end)
+                    end
+                    for _,sk in ipairs(SKILLS) do
+                        local ok,cd=pcall(function() return sk.obj.Cooldown() end)
+                        if ok and (not cd or cd<=0) then
+                            if aimPt then
+                                local untilT=os.clock()+0.5
+                                task.spawn(function()
+                                    while os.clock()<untilT and gen==S._gen do
+                                        pcall(function() cam.CFrame=CFrame.lookAt(cam.CFrame.Position,aimPt) end)
+                                        task.wait(0.03)
+                                    end
+                                end)
+                            end
+                            pcall(function() sk.obj.Press() end)
+                            task.wait(0.05)
+                            pcall(function() sk.obj.Release() end)
+                            S.skills=S.skills+1
+                        end
+                    end
+                end
+                task.wait(CFG.skillCheck)
+            end
+        end)
         task.spawn(function()
             while S.on and gen==S._gen do
                 local ok,e=pcall(pulse)
@@ -1834,13 +1976,18 @@ do
     end
     function AURA.setRadius(n) CFG.radius=math.max(2,math.min(10,tonumber(n) or 3));return "半径="..CFG.radius end
     function AURA.setInterval(n) CFG.interval=math.max(0.12,math.min(2,tonumber(n) or 0.2));return "间隔="..CFG.interval end
-    function AURA.setSkill(v) CFG.useSkill=v and true or false;return "光环技能="..tostring(CFG.useSkill) end
+    function AURA.setSkill(v)
+        if v and #SKILLS==0 then detect() end
+        CFG.useSkill=v and true or false;return "光环技能="..tostring(CFG.useSkill).." 技能数="..#SKILLS
+    end
+    function AURA.setSkillCheck(n) CFG.skillCheck=math.max(0.05,math.min(1,tonumber(n) or 0.1));return "技能检测间隔="..CFG.skillCheck.."s" end
+    function AURA.setRoleCheck(n) CFG.roleCheck=math.max(0.2,math.min(5,tonumber(n) or 0.8));return "角色重检间隔="..CFG.roleCheck.."s" end
     function AURA.setFist(v) CFG.useFist=v and true or false;return "范围命中="..tostring(CFG.useFist) end
     function AURA.setHeight(n) return "真光环无需悬停(原地生效)" end
     function AURA.detect() return detect() end
     function AURA.status()
-        return string.format("运行=%s 半径=%dm(有效约3m) 范围内=%d 命中=%d 技能=%d [%s]%s",
-            tostring(S.on),CFG.radius,S.inRange,S.hits,S.skills,S.last,
+        return string.format("运行=%s 半径=%dm(有效约3m) 范围内=%d 命中=%d 技能=%d 检测=%.2f/%.1fs [%s]%s",
+            tostring(S.on),CFG.radius,S.inRange,S.hits,S.skills,CFG.skillCheck,CFG.roleCheck,S.last,
             S.err~="" and (" ERR:"..S.err) or "")
     end
 end
@@ -2117,6 +2264,8 @@ do
     end})
     g2:AddToggle("Z_Popup",{Text="自动关倒地弹窗",Default=ZOMB._CFG.cleanPopup,Callback=function(v) ZOMB.setPopupClean(v) end})
     g2:AddSlider("Z_Height",{Text="悬停高度",Default=ZOMB._CFG.height,Min=4,Max=10,Rounding=0,Compact=true,Suffix=" m",Callback=function(v) ZOMB.setHeight(v) end})
+    g2:AddSlider("Z_SkillCheck",{Text="技能检测间隔",Default=ZOMB._CFG.skillCheck,Min=0.05,Max=1,Rounding=2,Compact=true,Suffix=" s",Callback=function(v) ZOMB.setSkillCheck(v) end})
+    g2:AddSlider("Z_RoleCheck",{Text="角色重检间隔",Default=ZOMB._CFG.roleCheck,Min=0.2,Max=5,Rounding=1,Compact=true,Suffix=" s",Callback=function(v) ZOMB.setRoleCheck(v) end})
     loopUI(0.5,function()
         local S=ZOMB._S
         sync()
@@ -2250,6 +2399,8 @@ do
     local g2=tab:AddGroupbox({Side="Right",Name="参数"})
     g2:AddSlider("A_R",{Text="范围半径(m)",Default=3,Min=2,Max=10,Rounding=0,Compact=true,Callback=function(v) AURA.setRadius(v) end})
     g2:AddSlider("A_I",{Text="脉冲间隔(s)",Default=0.2,Min=0.12,Max=2,Rounding=2,Compact=true,Callback=function(v) AURA.setInterval(v) end})
+    g2:AddSlider("A_SkillCheck",{Text="技能检测间隔",Default=AURA._CFG.skillCheck,Min=0.05,Max=1,Rounding=2,Compact=true,Suffix=" s",Callback=function(v) AURA.setSkillCheck(v) end})
+    g2:AddSlider("A_RoleCheck",{Text="角色重检间隔",Default=AURA._CFG.roleCheck,Min=0.2,Max=5,Rounding=1,Compact=true,Suffix=" s",Callback=function(v) AURA.setRoleCheck(v) end})
     loopUI(0.2,function()
         L:SetText(AURA.status())
         syncToggle("A_On",AURA._S.on)
