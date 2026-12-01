@@ -1383,8 +1383,25 @@ do
 	end
 
 	function WU_BAR.make(Lib, Win)
-		local sg = Lib.ScreenGui
-		if not sg or sg:FindFirstChild("WuBar") then return end
+		local libGui = Lib.ScreenGui
+		if not libGui then return end
+		-- 独立 ScreenGui 并忽略系统顶栏留白，状态栏才能拖到屏幕最顶
+		local host = libGui.Parent
+		pcall(function()
+			local old = host and host:FindFirstChild("WuBarGui")
+			if old then old:Destroy() end
+		end)
+		local sg = Instance.new("ScreenGui")
+		sg.Name = "WuBarGui"
+		sg.ResetOnSpawn = false
+		sg.IgnoreGuiInset = true
+		sg.DisplayOrder = 999
+		sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		pcall(function() sg.Parent = host or game:GetService("CoreGui") end)
+		WU_BAR.gui = sg
+		pcall(function() Lib:OnUnload(function() sg:Destroy() end) end)
+		local inset = 0
+		pcall(function() inset = game:GetService("GuiService"):GetGuiInset().Y end)
 		hideNative(Lib)
 		local lp = Players.LocalPlayer
 
@@ -1597,7 +1614,7 @@ do
 			if vx <= 0 then vx = 800 end
 			if vy <= 0 then vy = 400 end
 			cx = math.clamp(cx, W / 2 + 2, math.max(W / 2 + 2, vx - W / 2 - 2))
-			cy = math.clamp(cy, 2, math.max(2, vy - H - 2))
+			cy = math.clamp(cy, 0, math.max(0, vy - H))
 			return cx, cy
 		end
 		local function place(cx, cy)
@@ -1650,6 +1667,7 @@ do
 		local pressed, moved = false, false
 		local beganInput, startIn, startX, startY
 		local fromLock, lastSwipe = false, 0
+		local lastY, lastT = 0, 0
 		local function release()
 			if not pressed then return end
 			pressed = false
@@ -1669,6 +1687,7 @@ do
 			if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
 			pressed, moved, fromLock = true, false, lock
 			beganInput, startIn = input, input.Position
+			lastY, lastT = input.Position.Y, os.clock()
 			startX, startY = bar.Position.X.Offset, bar.Position.Y.Offset
 			tw(scale, 0.08, { Scale = 0.95 })
 			input.Changed:Connect(function()
@@ -1687,8 +1706,13 @@ do
 			if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.Touch then return end
 			local d = input.Position - startIn
 			if not moved and d.Magnitude > 14 then moved = true end
-			-- 上滑：向上 ≥ 20px 且基本竖直 → 收成小白条
-			if moved and d.Y < -20 and math.abs(d.X) < -d.Y * 1.3 then
+			-- 收成小白条：① 快速上划（甩一下）② 把条拖到顶后继续往上顶出屏幕
+			local now = os.clock()
+			local vy = (lastY - input.Position.Y) / math.max(now - lastT, 0.001)
+			lastY, lastT = input.Position.Y, now
+			local flick = vy > 700 and d.Y < -20 and math.abs(d.X) < -d.Y * 1.3
+			local push = startY + d.Y < -30 and math.abs(d.X) < -d.Y * 1.3
+			if moved and (flick or push) then
 				pressed = false
 				lastSwipe = os.clock()
 				tw(scale, 0.2, { Scale = 1 })
@@ -1706,7 +1730,7 @@ do
 		----------------------------------------------------------------
 		local sx, sy = loadPos()
 		local vp = sg.AbsoluteSize
-		local cx, cy = clampPos(sx or ((vp.X > 0 and vp.X or 800) / 2), sy or 8)
+		local cx, cy = clampPos(sx or ((vp.X > 0 and vp.X or 800) / 2), sy or (inset + 8))
 		bar.Position = UDim2.fromOffset(cx, -H - 12)
 		scale.Scale = 0.85
 		tw(bar, 0.6, { Position = UDim2.fromOffset(cx, cy) }, Enum.EasingStyle.Back)
