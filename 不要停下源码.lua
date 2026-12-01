@@ -1385,12 +1385,29 @@ do
 	function WU_BAR.make(Lib, Win)
 		local libGui = Lib.ScreenGui
 		if not libGui then return end
-		-- 独立 ScreenGui 并忽略系统顶栏留白，状态栏才能拖到屏幕最顶
+		-- 防重复：先清掉上一次运行留下的状态栏界面和连接
+		local env = getgenv and getgenv() or {}
+		pcall(function() if env.__WU_BAR_GUI then env.__WU_BAR_GUI:Destroy() end end)
+		for _, c in ipairs(env.__WU_BAR_CONN or {}) do pcall(function() c:Disconnect() end) end
+		env.__WU_BAR_CONN = {}
 		local host = libGui.Parent
-		pcall(function()
-			local old = host and host:FindFirstChild("WuBarGui")
-			if old then old:Destroy() end
-		end)
+		local function sweepOld(c)
+			pcall(function()
+				if not c then return end
+				for _, o in ipairs(c:GetChildren()) do
+					if o.Name == "WuBarGui" then o:Destroy() end
+				end
+			end)
+		end
+		sweepOld(host)
+		pcall(function() sweepOld(game:GetService("CoreGui")) end)
+		pcall(function() if gethui then sweepOld(gethui()) end end)
+		pcall(function() sweepOld(Players.LocalPlayer:FindFirstChild("PlayerGui")) end)
+		local function give(c)
+			table.insert(env.__WU_BAR_CONN, c)
+			Lib:GiveSignal(c)
+		end
+		-- 独立 ScreenGui 并忽略系统顶栏留白，状态栏才能拖到屏幕最顶
 		local sg = Instance.new("ScreenGui")
 		sg.Name = "WuBarGui"
 		sg.ResetOnSpawn = false
@@ -1399,6 +1416,7 @@ do
 		sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 		pcall(function() sg.Parent = host or game:GetService("CoreGui") end)
 		WU_BAR.gui = sg
+		env.__WU_BAR_GUI = sg
 		pcall(function() Lib:OnUnload(function() sg:Destroy() end) end)
 		local inset = 0
 		pcall(function() inset = game:GetService("GuiService"):GetGuiInset().Y end)
@@ -1537,7 +1555,7 @@ do
 		end
 
 		local frames, acc, dotCol = 0, 0, C_OK
-		Lib:GiveSignal(RunService.RenderStepped:Connect(function(dt)
+		give(RunService.RenderStepped:Connect(function(dt)
 			frames = frames + 1
 			acc = acc + dt
 			if acc < 0.5 then return end
@@ -1700,7 +1718,7 @@ do
 		lockBtn.Activated:Connect(function()
 			if os.clock() - lastSwipe > 0.35 then setLocked(not locked) end
 		end)
-		Lib:GiveSignal(UIS.InputChanged:Connect(function(input)
+		give(UIS.InputChanged:Connect(function(input)
 			if not pressed then return end
 			local t = input.UserInputType
 			if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.Touch then return end
@@ -1721,7 +1739,7 @@ do
 			end
 			if moved and not locked then place(startX + d.X, startY + d.Y) end
 		end))
-		Lib:GiveSignal(UIS.InputEnded:Connect(function(input)
+		give(UIS.InputEnded:Connect(function(input)
 			if pressed and (input == beganInput or input.UserInputType == Enum.UserInputType.MouseButton1) then release() end
 		end))
 
@@ -1738,7 +1756,7 @@ do
 		task.delay(0.65, function() ready = true end)
 
 		local hk = 0
-		Lib:GiveSignal(RunService.Heartbeat:Connect(function(dt)
+		give(RunService.Heartbeat:Connect(function(dt)
 			if locked and not Lib.CantDragForced then Lib.CantDragForced = true end
 			hk = hk + dt
 			if hk < 1 then return end
