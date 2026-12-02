@@ -18,6 +18,7 @@
     Tab12 数据总览  : 实时Tokens/Gems/KO/胜场/在线时长 + 全状态聚合
     Tab13 数据美化  : 本地改写HUD的击杀/Tokens/钻石/鸡腿为任意值(纯视觉炫耀,不改服务端)
     Tab14 自动攻击  : 原地不动,半径内人偶/僵尸持续受伤害(城市/僵尸/沙盒通用)
+    Tab15 打Boss    : 自动找Villain Boss+贴身+持续出拳,血量归零判定击杀,死后等重刷
 
   —— 机制（反编译源码 + 实测确认）——
   打怪  : require Client.Fists/Aim，传送目标前2m + Face + Press/Release，4拳KO
@@ -38,7 +39,14 @@
     · 购买 GemFind Lv2->3 扣5💎；时间奖励领第5档 tokens 7265->9425；模式 Zombie 开关正常
     · 每日奖励 DailyLeft=70528s(~19.6h) 当前不可领 —— 脚本会等待就绪自动领
 
-  API：_HUB.npc / .upg / .reward / .mode / .zomb(.setHeight/.setSkill/.setPopupClean) 各含 .start()/.stop()/.status()
+  打Boss（Tab15，2026-12-02 实测+反编译 VillainConfig）：
+    · Boss=Ragdolls里Villain=true或MaxHealth>1000的Model,只有Torso,血量2000~4160
+    · 出拳(Aim.Face+Fists.Press/Release)对Boss有效(实测每拳7~25伤),但Boss永不KO(Steadfast)
+    · 死亡靠Health<=0判定,死后服务端自动重刷;玩家在Boss战中有BossFight=true属性
+    · Boss战有Leash会把玩家拉回(传3m→1s后22m),故周期重传送贴身;Boss也会主动靠近
+    · 现有Tab14光环明确排除Kind=Villain,所以Boss用独立模块,互不冲突
+
+  API：_HUB.npc / .upg / .reward / .mode / .zomb / .aura / .boss 各含 .start()/.stop()/.status()
   兼容：_AUTONPC2、_AUTOUPG 仍指向对应子模块
 ]]
 local WU_BG_URL = "https://raw.githubusercontent.com/Minions488/--script/refs/heads/main/file_000000001bbc8209835b854c51316376.png"
@@ -1696,6 +1704,26 @@ do
         return list
     end
     detectSkills()
+    -- ★ 常驻重检：不依赖僵尸刷是否运行，换角色立即重匹配技能集。
+    --   切换角色瞬间 equipped 会短暂为 None（误判"无技能"），故 sig 变化后延迟复检一次纠正。
+    task.spawn(function()
+        while lp.Parent~=nil do
+            if not getgenv()._HUB or getgenv()._HUB.zomb~=ZOMB then break end  -- 脚本重载后旧线程退出
+            local st=PS.state or {}
+            local eq=tostring(st.equipped or "")
+            local kit=tostring(lp.Character and lp.Character:GetAttribute("Kit") or "")
+            local animalKit=tostring(lp.Character and lp.Character:GetAttribute("AnimalKit") or "")
+            local sig=eq.."|"..tostring(st.power or "").."|"..kit.."|"..animalKit.."|"..tostring(lp.Character or "")
+            if sig~=S.lastSig then
+                detectSkills()
+                if eq=="" or eq=="None" then
+                    task.wait(0.5)  -- 角色加载延迟，复检纠正瞬时误判
+                    detectSkills()
+                end
+            end
+            task.wait(CFG.roleCheck)
+        end
+    end)
     local function state() return tostring(lp:GetAttribute("ZombieState")) end
     local function torso(m) return m and (m:FindFirstChild("Torso") or m:FindFirstChild("HumanoidRootPart")) end
     local function root() return lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") end
@@ -1877,6 +1905,7 @@ do
         return "僵尸安全刷已启动"
     end
     function ZOMB.stop() S.run=false;S._gen=S._gen+1;S.target=nil;pcall(function() Fists.Release() end);S.last="已停止";return "已停止" end
+    function ZOMB.detect() detectSkills();return S.skillSet end
     function ZOMB.reset() S.kills=0;S.hits=0;S.skills=0;S.downs=0;S.restarts=0;S.popups=0;return "已重置" end
     function ZOMB.setHeight(n) CFG.height=math.max(4,math.min(10,tonumber(n) or 6));return "悬停高度="..CFG.height end
     function ZOMB.setSkill(v)
@@ -2097,21 +2126,247 @@ do
             S.err~="" and (" ERR:"..S.err) or "")
     end
 end
+
+----------------------------------------------------------------------
+-- BOSS：自动打 Boss（Villain / MaxHealth>1000，独立 ragdoll）
+--   反编译 VillainConfig + 实测确认：
+--   · Boss = workspace.Ragdolls 里 Villain=true 或 MaxHealth>1000 的 Model，只有 Torso
+--   · 普通出拳(Fists.Press/Release + Aim.Face)对 Boss 有效（实测每拳掉 ~7~25 伤）
+--   · Boss 永不 KO（Steadfast），靠 Health<=0 判定死亡；死后服务端自动重刷
+--   · Boss 战有 Leash 会把玩家拉回（传3m→1s后22m），但 Boss 会主动靠近；
+--     故周期性重新传送贴身 + 持续出拳，22m 外实测也能命中（判定宽松）
+--   · Boss 种类：Tyrant/Umbrax 2400、Thor/Volkar 2400、Paragon 2240、Gojo 2160、Batman 2000
+----------------------------------------------------------------------
+local BOSS={}
+do
+    local Fists=require(lp.PlayerScripts.Client.Fists)
+    local Aim=require(lp.PlayerScripts.Client.Aim)
+    local cam=workspace.CurrentCamera
+    local VIM=game:GetService("VirtualInputManager")
+    local KB=nil;pcall(function() KB=require(game.ReplicatedStorage.Shared.Keybinds) end)
+    local CFG={
+        distance=2.5,       -- 传送到 Boss 旁的距离(m)
+        autoTp=true,        -- 周期传送贴身(对抗 Leash 拉回)
+        tpEvery=1.5,        -- 重新贴身间隔(s)
+        swingWait=0.38,     -- 出拳间隔(s)
+        releaseWait=0.12,   -- 松拳后等待(s)
+        maxRange=3000,      -- Boss 搜索范围(几乎全图)
+        useSkill=true,      -- 自动使用当前角色技能
+        skillGap=0.12,      -- 技能释放间隔(s)
+        lowHP=20,           -- 血量<=此值自动逃跑
+        fleeHP=120,         -- 回血到此值才回去继续打
+        autoFlee=true,      -- 低血自动逃跑开关
+        safePos=Vector3.new(1,5,-4),  -- 安全点(出生点附近,离Boss约900m)
+    }
+    local S={on=false,running=false,hits=0,kills=0,damage=0,hpNow=0,hpMax=0,
+        target="",last="待机",phase="待机",_gen=0,tpAt=0,noDmg=0,
+        myHP=0,fleeCount=0,fleeing=false,skills=0,skillSet="无",isAnimal=false}
+    local SKILLS={}   -- 复用 AURA 探测出的技能表({obj,label})
+    local keyLast={}
+    local function keyPress(action,dur)
+        local kc=nil;pcall(function() if KB then kc=KB.Key(action) end end)
+        if not kc then return false end
+        local t=os.clock()
+        if (keyLast[action] or 0)+0.35>t then return false end
+        keyLast[action]=t
+        pcall(function()
+            VIM:SendKeyEvent(true,kc,false,game)
+            task.delay(dur or 0.12,function() pcall(function() VIM:SendKeyEvent(false,kc,false,game) end) end)
+        end)
+        return true
+    end
+    local function myHum() return lp.Character and lp.Character:FindFirstChildOfClass("Humanoid") end
+    local function getBoss()
+        local rag=workspace:FindFirstChild("Ragdolls")
+        if not rag then return nil end
+        local best,bd=nil,math.huge
+        local root=lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+        for _,m in ipairs(rag:GetChildren()) do
+            if m:IsA("Model") then
+                local vil=m:GetAttribute("Villain")==true
+                local mh=tonumber(m:GetAttribute("MaxHealth")) or 0
+                if vil or mh>1000 then
+                    local hp=tonumber(m:GetAttribute("Health"))
+                    if hp and hp>0 then
+                        local t=m:FindFirstChild("Torso") or m:FindFirstChild("HumanoidRootPart")
+                        if t then
+                            local d=(root and (t.Position-root.Position).Magnitude) or 0
+                            if d<bd then bd=d;best=m end
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+    local function torsoOf(m) return m and (m:FindFirstChild("Torso") or m:FindFirstChild("HumanoidRootPart")) end
+    local function detectSkills()
+        -- 优先复用 AURA 已探测的技能表（普通能力模块 Press/Cooldown）
+        local ok,list=pcall(function() return AURA.detect() end)
+        S.isAnimal=false
+        if ok and type(list)=="table" and #list>0 then
+            SKILLS=list;S.skillSet=tostring(AURA._S.last or "已探测")
+            return
+        end
+        -- 动物类：MOVE1/2/3 = 键盘 E/F/R（Keybinds 当前键位）
+        local ch=lp.Character
+        local animalKit=ch and ch:GetAttribute("AnimalKit")
+        if animalKit and animalKit~="" then
+            S.isAnimal=true
+            SKILLS={{label="MOVE1",key="Move1"},{label="MOVE2",key="Move2"},{label="MOVE3",key="Move3"}}
+            S.skillSet=animalKit.."/键盘(3)"
+        else
+            SKILLS={};S.skillSet="无技能"
+        end
+    end
+    local function castSkills(aimPt)
+        if not CFG.useSkill or #SKILLS==0 then return end
+        if aimPt then pcall(function() cam.CFrame=CFrame.lookAt(cam.CFrame.Position,aimPt) end) end
+        if S.isAnimal then
+            for _,sk in ipairs(SKILLS) do keyPress(sk.key,0.12) end
+        else
+            for _,sk in ipairs(SKILLS) do
+                local ok,cd=pcall(function() return sk.obj.Cooldown() end)
+                if ok and (not cd or cd<=0) then
+                    if aimPt then
+                        local untilT=os.clock()+0.4
+                        task.spawn(function()
+                            while os.clock()<untilT do
+                                pcall(function() cam.CFrame=CFrame.lookAt(cam.CFrame.Position,aimPt) end)
+                                task.wait(0.03)
+                            end
+                        end)
+                    end
+                    pcall(function() sk.obj.Press() end)
+                    task.wait(0.05)
+                    pcall(function() sk.obj.Release() end)
+                    S.skills=S.skills+1
+                end
+            end
+        end
+    end
+    local function loop(gen)
+        while S.on and gen==S._gen do
+            -- 低血检测：优先于一切战斗动作
+            local hum=myHum()
+            local myHP=hum and hum.Health or 0
+            S.myHP=myHP
+            if CFG.autoFlee and S.on and myHP>0 and myHP<=CFG.lowHP and not S.fleeing then
+                S.fleeing=true;S.fleeCount=S.fleeCount+1
+                S.phase="逃跑";S.last="血量低("..math.floor(myHP)..")→传送安全点"
+                pcall(function() Fists.Release() end)
+                local root=lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+                if root then pcall(function() root.CFrame=CFrame.new(CFG.safePos) end) end
+            end
+            if S.fleeing then
+                -- 等回血到阈值
+                if myHP>=CFG.fleeHP or myHP<=0 then
+                    S.fleeing=false
+                    S.last=myHP<=0 and "角色倒地-等待复活" or "回血至"..math.floor(myHP).."→回去打Boss"
+                    task.wait(1)
+                else
+                    S.phase="回血中"
+                    task.wait(0.5)
+                end
+            end
+            if not S.fleeing and S.on and gen==S._gen then
+                local m=getBoss()
+                if not m then
+                    S.phase="等待刷新";S.target="";S.hpNow=0;S.hpMax=0
+                    S.last="附近无 Boss，等待自动刷新"
+                    task.wait(2)
+                else
+                    S.phase="战斗";S.target=m.Name
+                    S.hpMax=tonumber(m:GetAttribute("MaxHealth")) or 0
+                    local t=torsoOf(m)
+                    if not t then task.wait(0.5) else
+                        -- 周期贴身：Leash 会把玩家拉回，定期重新传送到 Boss 旁
+                        local tm=os.clock()
+                        if CFG.autoTp and tm-S.tpAt>=CFG.tpEvery then
+                            local root=lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+                            if root then
+                                local dir=(t.Position-root.Position)
+                                if dir.Magnitude<0.1 then dir=Vector3.new(0,0,-1) else dir=dir.Unit end
+                                pcall(function() root.CFrame=CFrame.new(t.Position+dir*CFG.distance,t.Position) end)
+                            end
+                            S.tpAt=tm
+                            task.wait(0.15)
+                        end
+                        -- 自动技能（瞄向 Boss 释放）
+                        if CFG.useSkill then castSkills(t.Position) end
+                        -- 出拳
+                        local before=tonumber(m:GetAttribute("Health")) or 0
+                        pcall(function() Aim.Face(t.Position) end)
+                        pcall(function() Fists.Press() end)
+                        task.wait(CFG.swingWait)
+                        pcall(function() Fists.Release() end)
+                        task.wait(CFG.releaseWait)
+                        local after=tonumber(m:GetAttribute("Health")) or 0
+                        S.hpNow=after
+                        if after<before then
+                            S.hits=S.hits+1;S.damage=S.damage+(before-after);S.noDmg=0
+                            S.last=string.format("命中 -%.1f (HP %.0f/%.0f)",before-after,after,S.hpMax)
+                        else
+                            S.noDmg=S.noDmg+1
+                        end
+                        if after<=0 then
+                            S.kills=S.kills+1
+                            S.last="BOSS 击杀! 累计 "..S.kills.." - 等重刷"
+                            task.wait(1.5)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    function BOSS.start()
+        if S.running and S.on then return "已在运行" end
+        S.on=true;S.running=true;S._gen=S._gen+1
+        S.hits=0;S.kills=0;S.damage=0;S.noDmg=0;S.tpAt=0;S.skills=0;S.fleeCount=0;S.fleeing=false
+        detectSkills()
+        S.last="启动";S.phase="找Boss"
+        task.spawn(loop,S._gen);return "自动打Boss 已启动 (技能:"..S.skillSet..")"
+    end
+    function BOSS.stop()
+        S.on=false;S.running=false;S._gen=S._gen+1
+        pcall(function() Fists.Release() end)
+        S.fleeing=false;S.last="已停止";return "已停止"
+    end
+    function BOSS.status()
+        return string.format("运行=%s 目标=%s 我HP=%.0f Boss=%.0f/%.0f 命中=%d 伤害=%.0f 击杀=%d 技能=%d(%s) 逃跑=%d [%s]%s",
+            tostring(S.on),S.target~="" and S.target or "-",S.myHP,S.hpNow,S.hpMax,
+            S.hits,S.damage,S.kills,S.skills,S.skillSet,S.fleeCount,S.last,
+            S.fleeing and " [逃跑/回血中]" or (S.noDmg>=8 and " (连续无伤-可能需靠近)" or ""))
+    end
+    function BOSS.setDistance(n) CFG.distance=math.max(1,math.min(10,tonumber(n) or 2.5));return "贴身距离="..CFG.distance end
+    function BOSS.setTp(v) CFG.autoTp=v and true or false;return "自动贴身="..tostring(CFG.autoTp) end
+    function BOSS.setSwing(n) CFG.swingWait=math.max(0.2,math.min(1.5,tonumber(n) or 0.38));return "出拳间隔="..CFG.swingWait end
+    function BOSS.setSkill(v)
+        CFG.useSkill=v and true or false
+        if v then detectSkills() end
+        return "自动技能="..tostring(CFG.useSkill).." ("..S.skillSet..")"
+    end
+    function BOSS.setFlee(v) CFG.autoFlee=v and true or false;return "低血逃跑="..tostring(CFG.autoFlee) end
+    function BOSS.setLowHP(n) CFG.lowHP=math.max(1,math.min(500,tonumber(n) or 20));return "逃跑血量<="..CFG.lowHP end
+    function BOSS.setFleeHP(n) CFG.fleeHP=math.max(CFG.lowHP+1,math.min(500,tonumber(n) or 120));return "回血目标="..CFG.fleeHP end
+    function BOSS.detect() detectSkills() return S.skillSet end
+    BOSS._S=S;BOSS._CFG=CFG
+end
 ----------------------------------------------------------------------
 -- API
 ----------------------------------------------------------------------
 getgenv()._HUB={_loaded=true,npc=NPC,upg=UPG,reward=REWARD,mode=MODE,char=CHAR,zomb=ZOMB,perf=PERF,
-    pack=PACK,equip=EQUIP,prog=PROG,util=UTIL,info=INFO,beauty=BEAUTY,aura=AURA,
+    pack=PACK,equip=EQUIP,prog=PROG,util=UTIL,info=INFO,beauty=BEAUTY,aura=AURA,boss=BOSS,
     status=function()
         return table.concat({"【打怪】"..NPC.status(),"【升级】"..UPG.status(),
             "【领奖】"..REWARD.status(),"【模式】"..MODE.status(),"【角色】"..CHAR.status(),
             "【僵尸】"..ZOMB.status(),"【性能】"..PERF.status(),
             "【开包】"..PACK.status(),"【装备】"..EQUIP.status(),"【试炼】"..PROG.status(),
             "【通用】"..UTIL.status(),"【数据】"..INFO.text(),"【美化】"..BEAUTY.status(),
-            "【自动攻击】"..AURA.status()},"\n")
+            "【自动攻击】"..AURA.status(),"【打Boss】"..BOSS.status()},"\n")
     end,
     shutdown=function(fromUI)
-        for _,m in ipairs({NPC,UPG,REWARD,ZOMB,PACK,PERF,AURA}) do pcall(m.stop) end
+        for _,m in ipairs({NPC,UPG,REWARD,ZOMB,PACK,PERF,AURA,BOSS}) do pcall(m.stop) end
         pcall(function() BEAUTY.setOn(false) end)
         pcall(UTIL.reset)
         pcall(CHAR.allOff)
@@ -2195,86 +2450,42 @@ end
 -- ===== 打怪捡物 =====
 do
     local tab=Window:AddTab("打怪捡物","swords")
-    local g1=tab:AddGroupbox({Side="Left",Name="状态"})
+    local g1=tab:AddGroupbox({Side="Left",Name="控制"})
     local sync=runToggle(g1,"H_On","自动打怪捡物",NPC)
-    local L={
-        Phase=g1:AddLabel("H_Phase",{Text="-",DoesWrap=true}),
-        Kills=g1:AddLabel("H_Kills",{Text="-",DoesWrap=false}),
-        Pick=g1:AddLabel("H_Pick",{Text="-",DoesWrap=false}),
-        Target=g1:AddLabel("H_Target",{Text="-",DoesWrap=false}),
-    }
     g1:AddButton({Text="重置计数",Func=function() NPC.reset() end})
     local g2=tab:AddGroupbox({Side="Right",Name="参数"})
     g2:AddToggle("H_PickEn",{Text="击杀后捡物",Default=NPC._CFG.pickEnable,Callback=function(v) NPC.setPick(v) end})
     g2:AddSlider("H_Dist",{Text="贴身距离",Default=NPC._CFG.distance,Min=0.5,Max=12,Rounding=1,Compact=true,Callback=function(v) NPC.setDistance(v) end})
     g2:AddSlider("H_Range",{Text="搜索范围",Default=NPC._CFG.maxRange,Min=10,Max=1000,Rounding=0,Compact=true,Callback=function(v) NPC.setMaxRange(v) end})
     g2:AddSlider("H_PickWait",{Text="掉落等待",Default=NPC._CFG.pickWait,Min=0.1,Max=5,Rounding=1,Compact=true,Suffix=" s",Callback=function(v) NPC.setPickDelay(v) end})
-    loopUI(0.3,function()
-        local S=NPC._S
-        sync()
-        L.Phase:SetText(S.phase.." · "..S.lastResult)
-        L.Kills:SetText("击倒 "..S.kills.." · 出拳 "..S.swings)
-        L.Pick:SetText("捡到 "..S.picked.." · 失败 "..S.pickFails)
-        L.Target:SetText(tostring(S.target).." · HP "..string.format("%.1f",S.targetHP))
-    end)
+    loopUI(0.3,sync)
 end
 
 -- ===== 自动升级 =====
 do
     local tab=Window:AddTab("自动升级","trending-up")
-    local g1=tab:AddGroupbox({Side="Left",Name="状态"})
+    local g1=tab:AddGroupbox({Side="Left",Name="控制"})
     local sync=runToggle(g1,"U_On","自动升级",UPG)
-    local L={
-        Gem=g1:AddLabel("U_Gem",{Text="-",DoesWrap=false}),
-        Spend=g1:AddLabel("U_Spend",{Text="-",DoesWrap=false}),
-        Buy=g1:AddLabel("U_Buy",{Text="-",DoesWrap=false}),
-        Last=g1:AddLabel("U_Last",{Text="-",DoesWrap=true}),
-        Lv=g1:AddLabel("U_Lv",{Text="-",DoesWrap=true}),
-    }
     g1:AddButton({Text="重置计数",Func=function() UPG.reset() end})
     local g2=tab:AddGroupbox({Side="Right",Name="省钱闸门"})
     g2:AddSlider("U_MaxCost",{Text="单价上限",Default=UPG._CFG.maxUnitCost,Min=2,Max=40,Rounding=0,Compact=true,Callback=function(v) UPG.setMaxCost(v) end})
     g2:AddSlider("U_Budget",{Text="本轮预算",Default=UPG._CFG.budget,Min=1,Max=100,Rounding=0,Compact=true,Callback=function(v) UPG.setBudget(v) end})
     g2:AddSlider("U_Reserve",{Text="保留余额",Default=UPG._CFG.reserve,Min=0,Max=50,Rounding=0,Compact=true,Callback=function(v) UPG.setReserve(v) end})
     g2:AddSlider("U_Interval",{Text="间隔",Default=UPG._CFG.interval,Min=0.5,Max=5,Rounding=1,Compact=true,Suffix=" s",Callback=function(v) UPG.setInterval(v) end})
-    loopUI(0.3,function()
-        local S=UPG._S
-        sync()
-        L.Gem:SetText("钻石 "..UPG._gems().." (起 "..S.gemsStart..")")
-        L.Spend:SetText("花费 "..S.spent.." / 预算 "..UPG._CFG.budget)
-        L.Buy:SetText("购买 "..S.bought.." · 失败 "..S.fails)
-        L.Last:SetText(tostring(S.last))
-        local p={}
-        for _,k in ipairs(UPG._CFG.allowed) do
-            local c=UPG._nextCost(k)
-            p[#p+1]=k.." Lv"..UPG._lv(k).."("..UPG._effect(k,UPG._lv(k))..") → "..(c==math.huge and "满" or c)
-        end
-        L.Lv:SetText(table.concat(p,"\n"))
-    end)
+    loopUI(0.3,sync)
 end
 
 -- ===== 领奖 =====
 do
     local tab=Window:AddTab("领奖","gift")
-    local g1=tab:AddGroupbox({Side="Left",Name="状态"})
+    local g1=tab:AddGroupbox({Side="Left",Name="控制"})
     local sync=runToggle(g1,"R_On","自动领奖",REWARD)
-    local L={
-        Daily=g1:AddLabel("R_Daily",{Text="-",DoesWrap=false}),
-        Time=g1:AddLabel("R_Time",{Text="-",DoesWrap=false}),
-        Cnt=g1:AddLabel("R_Cnt",{Text="-",DoesWrap=false}),
-        Last=g1:AddLabel("R_Last",{Text="-",DoesWrap=true}),
-    }
     local g2=tab:AddGroupbox({Side="Right",Name="手动"})
     g2:AddButton({Text="领每日",Func=spawnDo(function() notify(REWARD.claimDailyNow()) end)})
     g2:AddButton({Text="领时间奖励",Func=spawnDo(function() notify(REWARD.claimTimeNow()) end)})
     loopUI(0.5,function()
         REWARD._refresh()
-        local S=REWARD._S
         sync()
-        L.Daily:SetText("每日 "..(S.dailyReady and "可领" or ("剩 "..string.format("%.1f",S.dailyLeft/3600).." h")))
-        L.Time:SetText("在线 "..string.format("%.0f",PS.PlaytimeSeconds()).." s · 可领 "..S.timeReady.." 档")
-        L.Cnt:SetText("每日 "..S.dailyGot.." · 时间 "..S.timeGot)
-        L.Last:SetText(tostring(S.last))
     end)
 end
 
@@ -2283,7 +2494,6 @@ do
     local tab=Window:AddTab("模式","globe")
     local g=tab:AddGroupbox({Side="Left",Name="游戏模式"})
     local busy=false
-    local L=g:AddLabel("M_Cur",{Text="-",DoesWrap=true})
     local function switch(fn)
         if busy then return end
         busy=true
@@ -2305,7 +2515,6 @@ do
     end})
     loopUI(0.5,function()
         local cur=MODE.current()
-        L:SetText(cur.." · "..MODE._S.last)
         if not busy then
             syncToggle("M_Zombie",cur=="Zombies")
             syncToggle("M_Sandbox",cur=="Sandbox")
@@ -2351,15 +2560,8 @@ end
 -- ===== 僵尸刷 =====
 do
     local tab=Window:AddTab("僵尸刷","skull")
-    local g=tab:AddGroupbox({Side="Left",Name="状态"})
+    local g=tab:AddGroupbox({Side="Left",Name="控制"})
     local sync=runToggle(g,"Z_On","僵尸刷",ZOMB,"run")
-    local L={
-        Kills=g:AddLabel("Z_Kills",{Text="-",DoesWrap=false}),
-        Life=g:AddLabel("Z_Life",{Text="-",DoesWrap=false}),
-        Wave=g:AddLabel("Z_Wave",{Text="-",DoesWrap=false}),
-        Kit=g:AddLabel("Z_Kit",{Text="技能集 "..ZOMB._S.skillSet,DoesWrap=true}),
-        Last=g:AddLabel("Z_Last",{Text="-",DoesWrap=true}),
-    }
     g:AddButton({Text="重置计数",Func=function() ZOMB.reset() end})
     local g2=tab:AddGroupbox({Side="Right",Name="参数"})
     g2:AddToggle("Z_Skill",{Text="自动技能",Default=ZOMB._CFG.useSkill,Callback=function(v)
@@ -2372,15 +2574,7 @@ do
     g2:AddSlider("Z_Height",{Text="悬停高度",Default=ZOMB._CFG.height,Min=4,Max=10,Rounding=0,Compact=true,Suffix=" m",Callback=function(v) ZOMB.setHeight(v) end})
     g2:AddSlider("Z_SkillCheck",{Text="技能检测间隔",Default=ZOMB._CFG.skillCheck,Min=0.05,Max=1,Rounding=2,Compact=true,Suffix=" s",Callback=function(v) ZOMB.setSkillCheck(v) end})
     g2:AddSlider("Z_RoleCheck",{Text="角色重检间隔",Default=ZOMB._CFG.roleCheck,Min=0.2,Max=5,Rounding=1,Compact=true,Suffix=" s",Callback=function(v) ZOMB.setRoleCheck(v) end})
-    loopUI(0.5,function()
-        local S=ZOMB._S
-        sync()
-        L.Kills:SetText("击倒 "..S.kills.." · 出拳 "..S.hits.." · 技能 "..S.skills)
-        L.Life:SetText("倒地 "..S.downs.." · 重开 "..S.restarts.." · 关窗 "..S.popups)
-        L.Wave:SetText("波次 "..tostring(workspace:GetAttribute("ZombieWave")).." · 剩余 "..tostring(workspace:GetAttribute("ZombieLeft")))
-        L.Kit:SetText("技能集 "..S.skillSet)
-        L.Last:SetText(S.last)
-    end)
+    loopUI(0.5,sync)
 end
 
 -- ===== 性能 =====
@@ -2388,16 +2582,7 @@ do
     local tab=Window:AddTab("性能","zap")
     local g=tab:AddGroupbox({Side="Left",Name="优化"})
     local sync=runToggle(g,"P_On","性能优化",PERF,"run")
-    local L={
-        S=g:AddLabel("P_S",{Text="-",DoesWrap=false}),
-        C=g:AddLabel("P_C",{Text="-",DoesWrap=false}),
-    }
-    loopUI(1,function()
-        local S=PERF._S
-        sync()
-        L.S:SetText(S.run and "运行中" or "未开启")
-        L.C:SetText("已清 "..S.cleaned)
-    end)
+    loopUI(1,sync)
 end
 
 -- ===== 开包 =====
@@ -2405,30 +2590,15 @@ do
     local tab=Window:AddTab("开包","package")
     local g=tab:AddGroupbox({Side="Left",Name="开包"})
     local sync=runToggle(g,"K_On","自动开包",PACK,"run")
-    local L={
-        Carry=g:AddLabel("K_Carry",{Text="-",DoesWrap=true}),
-        Cnt=g:AddLabel("K_Cnt",{Text="-",DoesWrap=false}),
-        State=g:AddLabel("K_State",{Text="-",DoesWrap=true}),
-    }
     g:AddButton({Text="开全部存包",Func=spawnDo(function() notify(PACK.openAllNow()) end)})
     g:AddButton({Text="重置计数",Func=function() PACK.reset() end})
-    loopUI(0.5,function()
-        local S=PACK._S
-        sync()
-        L.Carry:SetText("存包 "..PACK.carry())
-        L.Cnt:SetText("已开 "..S.opened.." · 翻卡 "..S.picked)
-        L.State:SetText(tostring(S.last))
-    end)
+    loopUI(0.5,sync)
 end
 
 -- ===== 装备 / 试炼 =====
 do
     local tab=Window:AddTab("装备","shirt")
     local g=tab:AddGroupbox({Side="Left",Name="装备"})
-    local L={
-        Cur=g:AddLabel("E_Cur",{Text="-",DoesWrap=false}),
-        Last=g:AddLabel("E_Last",{Text="-",DoesWrap=true}),
-    }
     local names=ownedNames()
     g:AddDropdown("E_Pick",{Text="能力",Values=names})
     g:AddSlider("E_Slot",{Text="槽位",Default=PS.loadout and PS.loadout.open or 1,Min=1,Max=3,Rounding=0,Compact=true})
@@ -2445,32 +2615,19 @@ do
         local n=Options.E_Pick.Value
         notify(PROG.claimPrize(n and n~="" and n or nil))
     end)})
-    local L2=g2:AddLabel("G_Cond",{Text="-",DoesWrap=false})
     loopUI(0.8,function()
         local now=ownedNames()
         if not sameList(now,names) then
             names=now
             Options.E_Pick:SetValues(names)
         end
-        L.Cur:SetText("当前 "..EQUIP._cur().." · 已有 "..#names)
-        L.Last:SetText(tostring(EQUIP._S.last))
-        L2:SetText(PROG.cond().." · "..PROG._S.last)
     end)
-end
-
--- ===== 数据 =====
-do
-    local tab=Window:AddTab("数据","chart-bar")
-    local g=tab:AddGroupbox({Side="Left",Name="实时数据"})
-    local L=g:AddLabel("I_D",{Text="-",DoesWrap=true})
-    loopUI(1,function() L:SetText(INFO.text()) end)
 end
 
 -- ===== 美化 =====
 do
     local tab=Window:AddTab("美化","gem")
     local g=tab:AddGroupbox({Side="Left",Name="本地显示"})
-    local L=g:AddLabel("B_State",{Text="-",DoesWrap=true})
     g:AddToggle("B_On",{Text="开启",Default=BEAUTY._CFG.on,Callback=function(v) BEAUTY.setOn(v) end})
     g:AddButton({Text="预设：999,999",Func=function()
         BEAUTY.setVal("knockouts","999,999");BEAUTY.setVal("tokens","999,999")
@@ -2486,14 +2643,12 @@ do
     g2:AddSlider("B_Tok",{Text="Tokens",Default=999999,Min=0,Max=1000000000,Rounding=0,Compact=true,Callback=function(v) BEAUTY.setVal("tokens",v) end})
     g2:AddSlider("B_Gem",{Text="钻石",Default=999999,Min=0,Max=1000000000,Rounding=0,Compact=true,Callback=function(v) BEAUTY.setVal("gems",v) end})
     g2:AddSlider("B_Drum",{Text="鸡腿",Default=999999,Min=0,Max=1000000000,Rounding=0,Compact=true,Callback=function(v) BEAUTY.setVal("drumsticks",v) end})
-    loopUI(0.6,function() L:SetText(BEAUTY.status()) end)
 end
 
 -- ===== 自动攻击（原地杀戮光环，人偶/僵尸通用）=====
 do
     local tab=Window:AddTab("自动攻击","flame")
     local g=tab:AddGroupbox({Side="Left",Name="自动攻击"})
-    local L=g:AddLabel("A_State",{Text="-",DoesWrap=true})
     g:AddToggle("A_On",{Text="开启自动攻击",Default=false,Callback=function(v)
         if v then notify(AURA.start()) else notify(AURA.stop()) end
         syncToggle("A_On",AURA._S.on)
@@ -2507,10 +2662,27 @@ do
     g2:AddSlider("A_I",{Text="脉冲间隔(s)",Default=0.2,Min=0.12,Max=2,Rounding=2,Compact=true,Callback=function(v) AURA.setInterval(v) end})
     g2:AddSlider("A_SkillCheck",{Text="技能检测间隔",Default=AURA._CFG.skillCheck,Min=0.05,Max=1,Rounding=2,Compact=true,Suffix=" s",Callback=function(v) AURA.setSkillCheck(v) end})
     g2:AddSlider("A_RoleCheck",{Text="角色重检间隔",Default=AURA._CFG.roleCheck,Min=0.2,Max=5,Rounding=1,Compact=true,Suffix=" s",Callback=function(v) AURA.setRoleCheck(v) end})
-    loopUI(0.2,function()
-        L:SetText(AURA.status())
-        syncToggle("A_On",AURA._S.on)
-    end)
+    loopUI(0.2,function() syncToggle("A_On",AURA._S.on) end)
+end
+
+-- ===== 打Boss =====
+do
+    local tab=Window:AddTab("打Boss","skull")
+    local g=tab:AddGroupbox({Side="Left",Name="Boss"})
+    g:AddToggle("B_On",{Text="开启自动打Boss",Default=false,Callback=function(v)
+        if v then notify(BOSS.start()) else notify(BOSS.stop()) end
+        syncToggle("B_On",BOSS._S.on)
+    end})
+    g:AddToggle("B_Tp",{Text="自动贴身(对抗拉回)",Default=true,Callback=function(v) BOSS.setTp(v) end})
+    g:AddToggle("B_Skill",{Text="自动使用技能",Default=true,Callback=function(v) BOSS.setSkill(v) end})
+    g:AddToggle("B_Flee",{Text="血量低自动逃跑",Default=true,Callback=function(v) BOSS.setFlee(v) end})
+    g:AddButton({Text="重新探测技能",Func=function() notify("技能:"..BOSS.detect()) end})
+    local g2=tab:AddGroupbox({Side="Right",Name="参数"})
+    g2:AddSlider("B_Dist",{Text="贴身距离(m)",Default=BOSS._CFG.distance,Min=1,Max=10,Rounding=1,Compact=true,Callback=function(v) BOSS.setDistance(v) end})
+    g2:AddSlider("B_Swing",{Text="出拳间隔(s)",Default=BOSS._CFG.swingWait,Min=0.2,Max=1.5,Rounding=2,Compact=true,Callback=function(v) BOSS.setSwing(v) end})
+    g2:AddSlider("B_LowHP",{Text="逃跑血量(<=)",Default=BOSS._CFG.lowHP,Min=1,Max=100,Rounding=0,Compact=true,Callback=function(v) BOSS.setLowHP(v) end})
+    g2:AddSlider("B_FleeHP",{Text="回血目标",Default=BOSS._CFG.fleeHP,Min=20,Max=200,Rounding=0,Compact=true,Callback=function(v) BOSS.setFleeHP(v) end})
+    loopUI(0.2,function() syncToggle("B_On",BOSS._S.on) end)
 end
 
 WU_BG.tab(Obsidian, Window)
