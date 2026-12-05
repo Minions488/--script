@@ -661,6 +661,7 @@ local state = {
 	startTime = 0,
 	wanted = true,   -- 用户是否希望保持钓鱼：手动停止=false，任务/守护循环据此决定能否自动恢复
 	lastToggle = 0,  -- 最近一次用户点开关的时间（防状态同步误翻转）
+	skillEnabled = CFG.useSkill == true, -- 独立于自动钓鱼启停的技能开关状态
 	currentIsland = "检测中",
 	currentIslandId = nil,
 }
@@ -1311,7 +1312,8 @@ local function autoLoop()
 					end
 					state.reelCount = state.reelCount + 1
 
-					if CFG.useSkill and os.clock() >= nextSkill then
+					-- 技能开关独立于自动钓鱼开关；停止/重启钓鱼不会重置此状态。
+					if state.skillEnabled and os.clock() >= nextSkill then
 						pressSkill()
 						nextSkill = os.clock() + CFG.skillInterval
 					end
@@ -1796,10 +1798,15 @@ local fishToggle = fgLeft:AddToggle("AutoFishEnabled", {
 		if v then startAuto(false) else stopAuto(false) end
 	end,
 })
-fgLeft:AddToggle("UseSkill", {
-	Text = "战斗自动放技能",
-	Default = CFG.useSkill,
-	Callback = function(v) CFG.useSkill = v end,
+-- 使用新的唯一控件 ID，避免旧版 Obsidian 配置/控件缓存残留影响开关。
+local skillToggle = fgLeft:AddToggle("AutoUseSkillEnabled_v2", {
+	Text = "自动使用技能",
+	Default = state.skillEnabled,
+	Callback = function(v)
+		local enabled = (v == true)
+		state.skillEnabled = enabled
+		CFG.useSkill = enabled -- 保留旧配置字段兼容性
+	end,
 })
 fgLeft:AddToggle("AutoQuest", {
 	Text = "自动重复任务",
@@ -1929,6 +1936,7 @@ env.__FISH_MASTER = {
 	CFG = CFG,
 	CAR_CFG = CAR_CFG,
 	state = state,
+	skillToggle = skillToggle,
 	quest = quest,
 	nav = nav,
 	ISLANDS = ISLANDS,
