@@ -945,18 +945,74 @@ local function normOpt(s)
 	return tostring(s or ""):gsub("[%p%s%c]", ""):lower()
 end
 
+local function fireGuiButton(btn)
+	if not btn then return false end
+	local fired = false
+	pcall(function()
+		if type(firesignal) == "function" then
+			pcall(function() firesignal(btn.Activated) end)
+			pcall(function() firesignal(btn.MouseButton1Click) end)
+			pcall(function() firesignal(btn.MouseButton1Down) end)
+			pcall(function() firesignal(btn.MouseButton1Up) end)
+			fired = true
+		end
+	end)
+	pcall(function()
+		if type(getconnections) == "function" then
+			for _, sig in ipairs({ btn.Activated, btn.MouseButton1Click, btn.MouseButton1Down }) do
+				for _, c in ipairs(getconnections(sig) or {}) do
+					pcall(function()
+						if c.Function then c.Function() end
+						if c.Fire then c:Fire() end
+					end)
+					fired = true
+				end
+			end
+		end
+	end)
+	pcall(function()
+		if typeof(btn.Activate) == "function" then
+			btn:Activate()
+			fired = true
+		end
+	end)
+	return fired
+end
+
+local function optionTextMatches(text, name)
+	local a, b = normOpt(text), normOpt(name)
+	if a == "" or b == "" then return false end
+	if a == b then return true end
+	-- 模糊：Let's go / Let's Go! / LETS GO 都能命中
+	if #b >= 4 and (a:find(b, 1, true) or b:find(a, 1, true)) then return true end
+	return false
+end
+
 local function clickDialogueOption(name)
 	local f = me.PlayerGui:FindFirstChild("Dialogue") and me.PlayerGui.Dialogue:FindFirstChild("Frame")
 	local actions = f and f:FindFirstChild("Actions")
 	if not actions then return false end
-	local target = normOpt(name)
 	for _, c in ipairs(actions:GetDescendants()) do
-		if c:IsA("TextButton") then
-			local t = c:FindFirstChild("Title")
-			if t then
-				local ok, x = pcall(function() return t.Text end)
-				if ok and normOpt(x) == target then
-					return pcall(function() firesignal(c.Activated) end)
+		if c:IsA("TextButton") or c:IsA("ImageButton") or c:IsA("GuiButton") then
+			local texts = {}
+			local title = c:FindFirstChild("Title")
+			if title and title:IsA("TextLabel") then
+				local ok, x = pcall(function() return title.Text end)
+				if ok and x then texts[#texts + 1] = x end
+			end
+			if c:IsA("TextButton") then
+				local ok, x = pcall(function() return c.Text end)
+				if ok and x and x ~= "" then texts[#texts + 1] = x end
+			end
+			for _, d in ipairs(c:GetDescendants()) do
+				if d:IsA("TextLabel") then
+					local ok, x = pcall(function() return d.Text end)
+					if ok and x and x ~= "" then texts[#texts + 1] = x end
+				end
+			end
+			for _, x in ipairs(texts) do
+				if optionTextMatches(x, name) then
+					if fireGuiButton(c) then return true end
 				end
 			end
 		end
@@ -967,8 +1023,15 @@ end
 local function waitClickOption(name, timeout)
 	local t0 = os.clock()
 	while alive() and os.clock() - t0 < (timeout or 8) do
-		if clickDialogueOption(name) then return true end
-		task.wait(0.15)
+		-- 对话可能被收获页挡住，等待期间持续清一次
+		if lootVisible() then pcall(collect) end
+		if clickDialogueOption(name) then
+			task.wait(0.12)
+			-- 点后若选项还在，再点一次防吞输入
+			if clickDialogueOption(name) then end
+			return true
+		end
+		task.wait(0.12)
 	end
 	return false
 end
@@ -979,7 +1042,7 @@ local function currentOptions()
 	local r = {}
 	if act then
 		for _, c in ipairs(act:GetDescendants()) do
-			if c:IsA("TextLabel") then
+			if c:IsA("TextLabel") or c:IsA("TextButton") then
 				local ok, x = pcall(function() return c.Text end)
 				local ok2, v = pcall(function() return c.Visible end)
 				if ok and ok2 and v and x and x ~= "" and x ~= "Option A" then
@@ -992,11 +1055,20 @@ local function currentOptions()
 end
 
 local function hasOpt(name)
-	local target = normOpt(name)
 	for _, x in ipairs(currentOptions()) do
-		if normOpt(x) == target then return true end
+		if optionTextMatches(x, name) then return true end
 	end
 	return false
+end
+
+local function clearLootBlocking(timeout)
+	local t0 = os.clock()
+	local limit = timeout or 4
+	while alive() and lootVisible() and os.clock() - t0 < limit do
+		collect()
+		task.wait(0.15)
+	end
+	return not lootVisible()
 end
 
 local function approachNPC(npc, maxDist)
@@ -1009,18 +1081,38 @@ local function approachNPC(npc, maxDist)
 		hum.Sit = false
 		task.wait(0.25)
 	end
-	for _ = 1, 300 do
+	maxDist = maxDist or 10
+	-- 先平移靠近，再微调，避免一步穿模导致对话打不开
+	pcall(function()
+		local dir = (hrp.Position - nh.Position)
+		if dir.Magnitude < 0.1 then dir = nh.CFrame.LookVector else dir = dir.Unit end
+		hrp.CFrame = CFrame.new(nh.Position + dir * math.max(4, maxDist - 1.5), nh.Position)
+		hrp.AssemblyLinearVelocity = Vector3.zero
+	end)
+	task.wait(0.15)
+	for _ = 1, 40 do
 		if not alive() then return false end
 		local d = (hrp.Position - nh.Position).Magnitude
-		if d <= (maxDist or 10) then return true end
-		local dir = (nh.Position - hrp.Position).Unit
-		pcall(function() hrp.CFrame = hrp.CFrame + dir * math.min(1.5, d - (maxDist or 10)) end)
-		task.wait(0.02)
+		if d <= maxDist then return true end
+		local dir = (nh.Position - hrp.Position)
+		if dir.Magnitude > 0.05 then
+			pcall(function()
+				hrp.CFrame = hrp.CFrame + dir.Unit * math.min(2.2, d - maxDist + 0.5)
+				hrp.AssemblyLinearVelocity = Vector3.zero
+			end)
+		end
+		task.wait(0.03)
 	end
-	return (hrp.Position - nh.Position).Magnitude <= (maxDist or 10)
+	return (hrp.Position - nh.Position).Magnitude <= maxDist + 2
 end
 
 local function acceptCurrentQuest()
+	local hrp0 = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+	local returnCF = hrp0 and hrp0.CFrame or nil
+
+	-- 先清掉“Fish Caught”收获页，避免挡住对话按钮
+	clearLootBlocking(4)
+
 	local npc, dist = nearestQuestNPC()
 	if not npc then notify("接任务失败：找不到当前岛任务 NPC", 3) return false end
 	if (dist or math.huge) > 10 then
@@ -1031,9 +1123,12 @@ local function acceptCurrentQuest()
 		end
 		task.wait(0.25)
 	end
+
+	clearLootBlocking(2)
+
 	local f = me.PlayerGui:FindFirstChild("Dialogue") and me.PlayerGui.Dialogue:FindFirstChild("Frame")
 	local okv, vis = pcall(function() return f and f.Visible end)
-	local reuse = okv and vis and (hasOpt("Easy") or hasOpt("Medium"))
+	local reuse = okv and vis and (hasOpt("Easy") or hasOpt("Medium") or hasOpt("Let's Go") or hasOpt("Lets go"))
 	if okv and vis and not reuse then
 		for _, o in ipairs({ "Back", "Not yet.", "OK", "Abandon" }) do clickDialogueOption(o) end
 		task.wait(0.5)
@@ -1041,34 +1136,109 @@ local function acceptCurrentQuest()
 	if not reuse then
 		local pp = npc:FindFirstChild("HumanoidRootPart") and npc.HumanoidRootPart:FindFirstChildOfClass("ProximityPrompt")
 		if not pp then notify("接任务失败：NPC 无对话提示", 3) return false end
-		pcall(function() firesignal(pp.Triggered, pp) end)
+		pcall(function()
+			if type(fireproximityprompt) == "function" then
+				fireproximityprompt(pp)
+			else
+				firesignal(pp.Triggered, pp)
+			end
+		end)
+		pcall(function()
+			if type(firesignal) == "function" then
+				firesignal(pp.Triggered, me)
+				firesignal(pp.PromptButtonHoldBegan, me)
+				firesignal(pp.PromptButtonHoldEnded, me)
+			end
+		end)
 	end
+
 	local t0 = os.clock()
 	while alive() and os.clock() - t0 < 15 do
+		if lootVisible() then clearLootBlocking(1.5) end
 		if #currentOptions() > 0 then break end
 		task.wait(0.2)
 	end
-	if hasOpt("Let's Go") and waitClickOption("Let's Go", 8) then
-		notify("任务已重复接取 (Let's Go)", 3)
-		task.wait(0.4)
-		return true
+
+	local function returnSpot()
+		if not returnCF then return end
+		local hrp = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+		pcall(function()
+			hrp.CFrame = returnCF
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+
+	-- 重复任务常见终点按钮：Let's Go / Let's go
+	if hasOpt("Let's Go") or hasOpt("Lets go") or hasOpt("Let's go") then
+		if waitClickOption("Let's Go", 8) or waitClickOption("Let's go", 3) or waitClickOption("Lets go", 3) then
+			notify("任务已重复接取 (Let's Go)", 3)
+			task.wait(0.35)
+			returnSpot()
+			return true
+		end
 	end
 	if hasOpt("Keep Going") or hasOpt("Abandon") then
 		notify("当前仍有进行中任务，跳过接取", 2.5)
+		returnSpot()
 		return false
 	end
-	if hasOpt("Easy") or hasOpt("Medium") then
-		if not waitClickOption(CFG.questDifficulty, 8) then notify("接任务失败：无难度选项", 3) return false end
+	if hasOpt("Easy") or hasOpt("Medium") or hasOpt("Hard") then
+		if not waitClickOption(CFG.questDifficulty, 8) then
+			-- 难度点失败时再兜底点一次 Let's Go
+			if waitClickOption("Let's Go", 3) or waitClickOption("Let's go", 2) then
+				notify("任务已重复接取 (Let's Go)", 3)
+				task.wait(0.35)
+				returnSpot()
+				return true
+			end
+			notify("接任务失败：无难度选项", 3)
+			returnSpot()
+			return false
+		end
 		local t1 = os.clock()
-		while alive() and os.clock() - t1 < 10 and not hasOpt("Accept") do task.wait(0.2) end
-		if not waitClickOption("Accept", 8) then notify("接任务失败：无 Accept", 3) return false end
+		while alive() and os.clock() - t1 < 10 and not hasOpt("Accept") do
+			if lootVisible() then clearLootBlocking(1) end
+			task.wait(0.2)
+		end
+		if not waitClickOption("Accept", 8) then
+			notify("接任务失败：无 Accept", 3)
+			returnSpot()
+			return false
+		end
 		local t2 = os.clock()
-		while alive() and os.clock() - t2 < 10 and not hasOpt("OK") do task.wait(0.2) end
-		waitClickOption("OK", 5)
+		while alive() and os.clock() - t2 < 10 do
+			if hasOpt("OK") then break end
+			if hasOpt("Let's Go") or hasOpt("Let's go") then break end
+			task.wait(0.2)
+		end
+		waitClickOption("OK", 3)
+		-- 有的流程 Accept/OK 后还要再点 Let's Go
+		if hasOpt("Let's Go") or hasOpt("Let's go") or hasOpt("Lets go") then
+			waitClickOption("Let's Go", 5)
+			waitClickOption("Let's go", 2)
+		end
 		notify("新任务已接取 (" .. CFG.questDifficulty .. ")", 3)
+		task.wait(0.25)
+		returnSpot()
 		return true
 	end
+
+	-- 最后兜底：扫描当前选项里带 go 的按钮
+	for _, x in ipairs(currentOptions()) do
+		if normOpt(x):find("go", 1, true) then
+			if waitClickOption(x, 4) then
+				notify("任务已重复接取 (" .. tostring(x) .. ")", 3)
+				task.wait(0.3)
+				returnSpot()
+				return true
+			end
+		end
+	end
+
 	notify("接任务失败：未识别对话状态", 3)
+	returnSpot()
 	return false
 end
 
@@ -1083,6 +1253,8 @@ local function questJob(startDelay, fn)
 			stopAuto(true)
 		end
 		if startDelay and startDelay > 0 then task.wait(startDelay) end
+		-- 暂停钓鱼后立刻清收获页，避免与接任务对话抢点击
+		pcall(clearLootBlocking, 3)
 		local ok, err = pcall(fn)
 		if not ok then
 			warn("[钓鱼大师] 任务流程异常:", err)
