@@ -661,10 +661,13 @@ local state = {
 	startTime = 0,
 	wanted = true,   -- 用户是否希望保持钓鱼：手动停止=false，任务/守护循环据此决定能否自动恢复
 	lastToggle = 0,  -- 最近一次用户点开关的时间（防状态同步误翻转）
+	currentIsland = "检测中",
+	currentIslandId = nil,
 }
 
 -- 前置声明，消除全局表回溯依赖
 local startAuto, stopAuto, startQuestRepeat, stopQuestRepeat, stopNav, nav
+local detectCurrentIsland
 
 -- ===================== 4. 钓鱼核心逻辑 =====================
 local cachedSlots = {}
@@ -898,7 +901,7 @@ local function fishCount()
 end
 
 -- ===================== 5. 自动重复任务系统 =====================
-local quest = { listening = false, conns = {}, token = 0, busy = false, lastComplete = 0, seen = setmetatable({}, { __mode = "k" }) }
+local quest = { listening = false, workerAlive = false, conns = {}, token = 0, busy = false, lastComplete = 0, seen = setmetatable({}, { __mode = "k" }) }
 
 local function hasActiveQuest()
 	local q = me.PlayerGui and me.PlayerGui:FindFirstChild("Quests")
@@ -1124,8 +1127,16 @@ local function checkQuestNotification()
 end
 
 startQuestRepeat = function(silent)
-	if quest.listening then return end
+	-- CFG 是用户开关状态；workerAlive 表示后台监听线程是否真的存在。
+	-- 两者分开，避免监听线程异常退出后 listening 残留，导致再次开启被提前 return。
+	CFG.autoRepeatQuest = true
+	if quest.listening and quest.workerAlive then return end
+
+	for _, c in ipairs(quest.conns) do pcall(function() c:Disconnect() end) end
+	quest.conns = {}
+	quest.seen = setmetatable({}, { __mode = "k" })
 	quest.listening = true
+	quest.workerAlive = true
 	quest.token = quest.token + 1
 	local myToken = quest.token
 	local hooked
@@ -1147,26 +1158,39 @@ startQuestRepeat = function(silent)
 
 	task.spawn(function()
 		while quest.listening and quest.token == myToken and alive() do
-			-- 通知界面可能在重生后被重建，重新挂钩
-			hookNotif(me.PlayerGui and me.PlayerGui:FindFirstChild("NotificationGui"))
-			checkQuestNotification()
-			-- 守护：任务在进行且钓鱼没在跑 → 自动开钓；但用户手动停止 / 正在导航 / 作业中都不会被抢开
-			if state.wanted and not quest.busy and not state.active and not state.pausedByQuest and not nav.active then
-				local f = me.PlayerGui:FindFirstChild("Dialogue") and me.PlayerGui.Dialogue:FindFirstChild("Frame")
-				local okv, dvis = pcall(function() return f and f.Visible end)
-				if okv and not dvis and hasActiveQuest() then
-					local _, eq = findRod()
-					if not eq then equipRod(); task.wait(0.4) end
-					if state.wanted and not state.active and not nav.active then startAuto(true) end
+			-- 单轮保护：通知 UI 暂时不存在/重建时，不让一个异常永久杀死监听状态。
+			local ok, err = pcall(function()
+				-- 通知界面可能在重生后被重建，重新挂钩
+				hookNotif(me.PlayerGui and me.PlayerGui:FindFirstChild("NotificationGui"))
+				checkQuestNotification()
+				-- 守护：任务在进行且钓鱼没在跑 → 自动开钓；但用户手动停止 / 正在导航 / 作业中都不会被抢开
+				if CFG.autoRepeatQuest and state.wanted and not quest.busy and not state.active and not state.pausedByQuest and not nav.active then
+					local pg = me:FindFirstChild("PlayerGui")
+					local f = pg and pg:FindFirstChild("Dialogue") and pg.Dialogue:FindFirstChild("Frame")
+					local okv, dvis = pcall(function() return f and f.Visible end)
+					if okv and not dvis and hasActiveQuest() then
+						local _, eq = findRod()
+						if not eq then equipRod(); task.wait(0.4) end
+						if CFG.autoRepeatQuest and state.wanted and not state.active and not nav.active then startAuto(true) end
+					end
 				end
-			end
+			end)
+			if not ok then warn("[钓鱼大师] 自动重复任务监听异常:", err) end
 			task.wait(1.5)
+		end
+
+		-- 只有当前代监听线程可以清理自己的状态，避免旧线程误关掉新线程。
+		if quest.token == myToken then
+			quest.listening = false
+			quest.workerAlive = false
+			for _, c in ipairs(quest.conns) do pcall(function() c:Disconnect() end) end
+			quest.conns = {}
 		end
 	end)
 
 	task.spawn(function()
 		task.wait(0.8)
-		if quest.listening and quest.token == myToken and alive() and not hasActiveQuest() then
+		if CFG.autoRepeatQuest and quest.listening and quest.token == myToken and alive() and not hasActiveQuest() then
 			questJob(0, function() acceptCurrentQuest() end)
 		end
 	end)
@@ -1175,11 +1199,22 @@ startQuestRepeat = function(silent)
 end
 
 stopQuestRepeat = function(silent)
+	CFG.autoRepeatQuest = false
 	quest.listening = false
 	quest.token = quest.token + 1
+	quest.workerAlive = false
 	for _, c in ipairs(quest.conns) do pcall(function() c:Disconnect() end) end
 	quest.conns = {}
+	quest.seen = setmetatable({}, { __mode = "k" })
 	if not silent then notify("自动重复任务已关闭") end
+end
+
+local function setQuestRepeatEnabled(enabled, silent)
+	if enabled == true then
+		startQuestRepeat(silent)
+	else
+		stopQuestRepeat(silent)
+	end
 end
 
 -- ===================== 6. 自动钓鱼主循环 =====================
@@ -1369,6 +1404,84 @@ local ISLANDS = {
 }
 local function islandById(id)
 	for _, is in ipairs(ISLANDS) do if is.id == id then return is end end
+	return nil
+end
+
+-- 通过 Workspace.World.Islands 中的真实岛屿模型边界识别当前位置；
+-- 若游戏没有提供可读模型边界，则回退到脚本内的岛屿导航坐标。
+local function islandBoundsDistance(inst, worldPos)
+	local cf, size
+	local ok = pcall(function()
+		if inst:IsA("Model") then
+			cf, size = inst:GetBoundingBox()
+		end
+	end)
+	if ok and cf and size then
+		local p = cf:PointToObjectSpace(worldPos)
+		local dx = math.max(math.abs(p.X) - size.X * 0.5, 0)
+		local dz = math.max(math.abs(p.Z) - size.Z * 0.5, 0)
+		return math.sqrt(dx * dx + dz * dz)
+	end
+
+	-- Folder 等非 Model 容器：用其 BasePart 的水平范围估算边界。
+	local minX, maxX, minZ, maxZ
+	local descendants = {}
+	if inst:IsA("BasePart") then
+		descendants[1] = inst
+	else
+		local okDesc, list = pcall(function() return inst:GetDescendants() end)
+		if okDesc then descendants = list end
+	end
+	for _, part in ipairs(descendants) do
+		if part:IsA("BasePart") then
+			local halfX, halfZ = part.Size.X * 0.5, part.Size.Z * 0.5
+			minX = math.min(minX or math.huge, part.Position.X - halfX)
+			maxX = math.max(maxX or -math.huge, part.Position.X + halfX)
+			minZ = math.min(minZ or math.huge, part.Position.Z - halfZ)
+			maxZ = math.max(maxZ or -math.huge, part.Position.Z + halfZ)
+		end
+	end
+	if not minX then return nil end
+	local dx = math.max(minX - worldPos.X, 0, worldPos.X - maxX)
+	local dz = math.max(minZ - worldPos.Z, 0, worldPos.Z - maxZ)
+	return math.sqrt(dx * dx + dz * dz)
+end
+
+detectCurrentIsland = function()
+	local hrp = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return nil end
+	local pos = hrp.Position
+	local folder = WS:FindFirstChild("World") and WS.World:FindFirstChild("Islands")
+	local best, bestDist
+
+	if folder then
+		for _, model in ipairs(folder:GetChildren()) do
+			local meta = islandById(model.Name)
+			if not meta then
+				for _, candidate in ipairs(ISLANDS) do
+					if model.Name:lower():find(candidate.id:lower(), 1, true) then meta = candidate break end
+				end
+			end
+			if meta then
+				local distance = islandBoundsDistance(model, pos)
+				if distance and (not bestDist or distance < bestDist) then
+					best, bestDist = meta, distance
+				end
+			end
+		end
+	end
+	if best and bestDist <= 180 then return best end
+
+	-- 备用：地图模型命名/边界不可用时，按已知导航点判断最近岛屿。
+	local fallback, fallbackDist
+	for _, candidate in ipairs(ISLANDS) do
+		local dx, dz = pos.X - candidate.pos.X, pos.Z - candidate.pos.Z
+		local d = math.sqrt(dx * dx + dz * dz)
+		if not fallbackDist or d < fallbackDist then
+			fallback, fallbackDist = candidate, d
+		end
+	end
+	if fallback and fallbackDist <= 550 then return fallback end
 	return nil
 end
 
@@ -1656,7 +1769,7 @@ end
 -- ===================== 8. 构建优化后的 Obsidian UI =====================
 local Window = Obsidian:CreateWindow({
 	Title = "钓鱼大师",
-	Footer = "自动钓鱼 · 自动任务 · 车辆传送",
+	Footer = "自动钓鱼 · 自动任务 · 船只导航",
 	CornerRadius = 18,
 	Font = Enum.Font.GothamMedium,
 	NotifySide = "Right",
@@ -1692,16 +1805,33 @@ fgLeft:AddToggle("AutoQuest", {
 	Text = "自动重复任务",
 	Default = CFG.autoRepeatQuest,
 	Callback = function(v)
-		CFG.autoRepeatQuest = v
-		if v then startQuestRepeat(false) else stopQuestRepeat(false) end
+		setQuestRepeatEnabled(v == true, false)
 	end,
 })
+local islandStatusLbl = addWrapLabel(fgRight, "当前岛屿：检测中")
 local statusLbl = addWrapLabel(fgRight, "状态：待机")
 
--- ---------- 传送 ----------
-local tabNav = Window:AddTab("传送", "globe")
+-- ---------- 船只导航 ----------
+local tabNav = Window:AddTab("船只导航", "ship")
 local ngLeft = tabNav:AddLeftGroupbox("岛屿")
 local ngRight = tabNav:AddRightGroupbox("车辆")
+ngRight:AddSlider("NavigationSpeed", {
+	Text = "导航速度",
+	Default = CAR_CFG.step,
+	Min = 0,
+	Max = 6,
+	Rounding = 0,
+	Compact = false,
+	FormatDisplayValue = function(_, value)
+		if value <= 0 then return "原生驾驶" end
+		return string.format("自定义 %d", value)
+	end,
+	Tooltip = "0=原生驾驶；1-6=自定义速度，数值越大越快。导航中修改会即时生效。",
+	Callback = function(value)
+		CAR_CFG.step = math.clamp(math.floor((tonumber(value) or 0) + 0.5), 0, 6)
+		notify(CAR_CFG.step == 0 and "导航速度：原生驾驶" or ("导航速度：自定义 " .. CAR_CFG.step))
+	end,
+})
 for _, is in ipairs(ISLANDS) do
 	ngLeft:AddButton({
 		Text = string.format("%s (Lv.%d)", is.name, is.level),
@@ -1760,6 +1890,14 @@ task.spawn(function()
 	while alive() do
 		qTick = qTick + 1
 		if qTick % 5 == 1 then qActive = hasActiveQuest() end
+		if qTick % 3 == 1 then
+			local current = detectCurrentIsland and detectCurrentIsland() or nil
+			state.currentIsland = current and current.name or "未识别"
+			state.currentIslandId = current and current.id or nil
+		end
+		if islandStatusLbl then
+			pcall(function() islandStatusLbl:SetText("当前岛屿：" .. tostring(state.currentIsland)) end)
+		end
 		if statusLbl then
 			local elapsed = (state.active and state.startTime > 0) and math.floor(os.clock() - state.startTime) or 0
 			local txt = string.format("%s · %s\n收获 %d 条 · 收线 %d 次 · %02d:%02d\n任务：%s",
@@ -1814,6 +1952,7 @@ env.__FISH_MASTER = {
 	getReelButton = getReelButton,
 	nearestQuestNPC = nearestQuestNPC,
 	hasActiveQuest = hasActiveQuest,
+	getCurrentIsland = detectCurrentIsland,
 }
 -- 兼容旧版外部脚本
 env.__AUTO_FISH = env.__FISH_MASTER
