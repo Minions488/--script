@@ -664,11 +664,16 @@ local state = {
 	skillEnabled = CFG.useSkill == true, -- 独立于自动钓鱼启停的技能开关状态
 	currentIsland = "检测中",
 	currentIslandId = nil,
+	selling = false,
+	busyJob = nil,   -- 统一作业互斥锁："quest" / "sell" / nil；优先级 任务 > 卖鱼
+	stopWhenRoundDone = false,  -- 请求钓完当前这一轮后停止（卖鱼/接任务让位用，不打断当前轮）
 }
 
 -- 前置声明，消除全局表回溯依赖
 local startAuto, stopAuto, startQuestRepeat, stopQuestRepeat, stopNav, nav
 local detectCurrentIsland
+local skillToggle, startSkillWorker, stopSkillWorker  -- 前置声明：技能开关独立于钓鱼启停
+local waitFishingRoundDone  -- 前置声明：等钓完这一轮再停（questJob 会用到，定义在其后）
 
 -- ===================== 4. 钓鱼核心逻辑 =====================
 local cachedSlots = {}
@@ -725,9 +730,64 @@ local function pressSkill()
 	return fired
 end
 
+-- 技能独立 worker：仅由「自动使用技能」开关控制，不再依赖自动钓鱼主循环。
+-- 这样即使自动钓鱼关闭，重新打开技能开关也能立即生效。
+local skillWorker = { token = 0, running = false }
+startSkillWorker = function()
+	if skillWorker.running then return end
+	skillWorker.running = true
+	local token = skillWorker.token
+	task.spawn(function()
+		while skillWorker.running and token == skillWorker.token and alive() do
+			local busy = state.selling or state.busyJob ~= nil or (quest and quest.busy)
+			local dlg = false
+			pcall(function()
+				local f = me.PlayerGui and me.PlayerGui:FindFirstChild("Dialogue")
+				local fr = f and f:FindFirstChild("Frame")
+				dlg = fr and fr.Visible or false
+			end)
+			-- 接任务/卖鱼/对话打开时不按技能，避免抢输入
+			if state.skillEnabled and not busy and not dlg then
+				pressSkill()
+			end
+			task.wait(math.max(0.05, CFG.skillInterval))
+		end
+		skillWorker.running = false
+	end)
+end
+stopSkillWorker = function()
+	skillWorker.token = skillWorker.token + 1
+	skillWorker.running = false
+end
+
 local function getFC()
 	local ok, fc = pcall(function() return require(RS.Controllers.FishingController) end)
 	return (ok and type(fc) == "table") and fc or nil
+end
+
+-- 退出当前钓鱼会话：直接 Fire FishGiveUp 包（实测 Reeling -> Escaped），
+-- 避免卖鱼/接任务时角色仍卡在钓鱼态导致对话/靠近被拦截。
+local _fishPackets
+local function giveUpFishing()
+	local ok, before = pcall(function()
+		local fc = getFC()
+		return fc and fc.GetState and fc.GetState(fc) or nil
+	end)
+	if not ok then return false end
+	-- Idle/Idling/Escaped 视为已空闲，无需 give up
+	if before == "Idling" or before == "Idle" or before == "Escaped" then return true end
+	local fired = pcall(function()
+		if not _fishPackets then
+			for _, d in ipairs(RS:GetDescendants()) do
+				if d.Name == "FishingPackets" and d:IsA("ModuleScript") then
+					_fishPackets = require(d); break
+				end
+			end
+		end
+		if _fishPackets and _fishPackets.FishGiveUp then _fishPackets.FishGiveUp:Fire() end
+	end)
+	task.wait(0.3)
+	return fired
 end
 
 local function getFP()
@@ -988,6 +1048,31 @@ local function optionTextMatches(text, name)
 	return false
 end
 
+local function currentOptions()
+	local f = me.PlayerGui:FindFirstChild("Dialogue") and me.PlayerGui.Dialogue:FindFirstChild("Frame")
+	local act = f and f:FindFirstChild("Actions")
+	local r = {}
+	if act then
+		for _, c in ipairs(act:GetDescendants()) do
+			if c:IsA("TextLabel") or c:IsA("TextButton") then
+				local ok, x = pcall(function() return c.Text end)
+				local ok2, v = pcall(function() return c.Visible end)
+				if ok and ok2 and v and x and x ~= "" and x ~= "Option A" then
+					r[#r + 1] = x
+				end
+			end
+		end
+	end
+	return r
+end
+
+local function hasOpt(name)
+	for _, x in ipairs(currentOptions()) do
+		if optionTextMatches(x, name) then return true end
+	end
+	return false
+end
+
 local function clickDialogueOption(name)
 	local f = me.PlayerGui:FindFirstChild("Dialogue") and me.PlayerGui.Dialogue:FindFirstChild("Frame")
 	local actions = f and f:FindFirstChild("Actions")
@@ -1023,40 +1108,17 @@ end
 local function waitClickOption(name, timeout)
 	local t0 = os.clock()
 	while alive() and os.clock() - t0 < (timeout or 8) do
-		-- 对话可能被收获页挡住，等待期间持续清一次
 		if lootVisible() then pcall(collect) end
 		if clickDialogueOption(name) then
-			task.wait(0.12)
-			-- 点后若选项还在，再点一次防吞输入
-			if clickDialogueOption(name) then end
+			task.wait(0.18)
+			local still = false
+			for _, x in ipairs(currentOptions()) do
+				if optionTextMatches(x, name) then still = true break end
+			end
+			if still then clickDialogueOption(name) end
 			return true
 		end
 		task.wait(0.12)
-	end
-	return false
-end
-
-local function currentOptions()
-	local f = me.PlayerGui:FindFirstChild("Dialogue") and me.PlayerGui.Dialogue:FindFirstChild("Frame")
-	local act = f and f:FindFirstChild("Actions")
-	local r = {}
-	if act then
-		for _, c in ipairs(act:GetDescendants()) do
-			if c:IsA("TextLabel") or c:IsA("TextButton") then
-				local ok, x = pcall(function() return c.Text end)
-				local ok2, v = pcall(function() return c.Visible end)
-				if ok and ok2 and v and x and x ~= "" and x ~= "Option A" then
-					r[#r + 1] = x
-				end
-			end
-		end
-	end
-	return r
-end
-
-local function hasOpt(name)
-	for _, x in ipairs(currentOptions()) do
-		if optionTextMatches(x, name) then return true end
 	end
 	return false
 end
@@ -1133,29 +1195,40 @@ local function acceptCurrentQuest()
 		for _, o in ipairs({ "Back", "Not yet.", "OK", "Abandon" }) do clickDialogueOption(o) end
 		task.wait(0.5)
 	end
-	if not reuse then
-		local pp = npc:FindFirstChild("HumanoidRootPart") and npc.HumanoidRootPart:FindFirstChildOfClass("ProximityPrompt")
-		if not pp then notify("接任务失败：NPC 无对话提示", 3) return false end
+	local function fireNpcPrompt(pp)
+		if not pp then return end
 		pcall(function()
 			if type(fireproximityprompt) == "function" then
 				fireproximityprompt(pp)
-			else
+			elseif type(firesignal) == "function" then
 				firesignal(pp.Triggered, pp)
-			end
-		end)
-		pcall(function()
-			if type(firesignal) == "function" then
 				firesignal(pp.Triggered, me)
-				firesignal(pp.PromptButtonHoldBegan, me)
-				firesignal(pp.PromptButtonHoldEnded, me)
+				pcall(function() firesignal(pp.PromptButtonHoldBegan, me) end)
+				pcall(function() firesignal(pp.PromptButtonHoldEnded, me) end)
 			end
 		end)
 	end
 
+	if not reuse then
+		local pp = npc:FindFirstChild("HumanoidRootPart") and npc.HumanoidRootPart:FindFirstChildOfClass("ProximityPrompt")
+		if not pp then notify("接任务失败：NPC 无对话提示", 3) return false end
+		pcall(giveUpFishing)
+		task.wait(0.15)
+		fireNpcPrompt(pp)
+	end
+
 	local t0 = os.clock()
+	local retried = false
 	while alive() and os.clock() - t0 < 15 do
 		if lootVisible() then clearLootBlocking(1.5) end
 		if #currentOptions() > 0 then break end
+		-- 3 秒仍无选项：再退一次钓鱼态并重开对话
+		if not retried and os.clock() - t0 > 3 then
+			retried = true
+			pcall(giveUpFishing)
+			local pp = npc:FindFirstChild("HumanoidRootPart") and npc.HumanoidRootPart:FindFirstChildOfClass("ProximityPrompt")
+			fireNpcPrompt(pp)
+		end
 		task.wait(0.2)
 	end
 
@@ -1225,9 +1298,10 @@ local function acceptCurrentQuest()
 		return true
 	end
 
-	-- 最后兜底：扫描当前选项里带 go 的按钮
+	-- 最后兜底：只点 Let's Go 类，避免误点 Goodbye / Keep Going
 	for _, x in ipairs(currentOptions()) do
-		if normOpt(x):find("go", 1, true) then
+		local n = normOpt(x)
+		if n:find("letsgo", 1, true) or n == "letsgo" then
 			if waitClickOption(x, 4) then
 				notify("任务已重复接取 (" .. tostring(x) .. ")", 3)
 				task.wait(0.3)
@@ -1247,11 +1321,28 @@ local function questJob(startDelay, fn)
 	if quest.busy then return false end
 	quest.busy = true
 	task.spawn(function()
+		-- 优先级：任务 > 卖鱼。若卖鱼占用作业锁，通知其中止并等它让出锁（最多 ~12s）
+		if state.busyJob == "sell" then
+			state.sellAbort = true
+			for _ = 1, 40 do
+				if state.busyJob ~= "sell" or not alive() then break end
+				task.wait(0.3)
+			end
+		end
+		-- 无论卖鱼是否已让出，任务优先级最高：接管作业锁
+		state.busyJob = "quest"
+		state.sellAbort = false
 		local wasActive = state.active
+		-- 若此前卖鱼为了等待把 wanted 置 false，任务接管后恢复用户原本的钓鱼意愿，
+		-- 保证任务做完后能把钓鱼开回来。
+		if wasActive then state.wanted = true end
 		if wasActive then
 			state.pausedByQuest = true
-			stopAuto(true)
+			-- 等这一轮钓完再停，不打断当前钓鱼（收获后安全点退出）
+			waitFishingRoundDone()
 		end
+		-- 强制退出游戏内钓鱼态，否则靠近/对话 NPC 常被拦截
+		pcall(giveUpFishing)
 		if startDelay and startDelay > 0 then task.wait(startDelay) end
 		-- 暂停钓鱼后立刻清收获页，避免与接任务对话抢点击
 		pcall(clearLootBlocking, 3)
@@ -1261,6 +1352,7 @@ local function questJob(startDelay, fn)
 			notify("任务流程异常，已自动恢复", 3)
 		end
 		state.pausedByQuest = false
+		state.busyJob = nil
 		quest.busy = false
 		-- 只有用户仍想钓鱼（中途没点停止）、没在导航、且当前没在跑时才恢复
 		if wasActive and state.wanted and alive() and not nav.active and not state.active then
@@ -1455,7 +1547,6 @@ local function autoLoop()
 				local tr = os.clock()
 				local rbtn = getReelButton()
 				local fpReel = getFP()
-				local nextSkill = os.clock()
 				local nextBurst = os.clock() + CFG.reelBurstEvery
 				local burstUntil = 0
 
@@ -1483,12 +1574,7 @@ local function autoLoop()
 						task.wait(rate)
 					end
 					state.reelCount = state.reelCount + 1
-
-					-- 技能开关独立于自动钓鱼开关；停止/重启钓鱼不会重置此状态。
-					if state.skillEnabled and os.clock() >= nextSkill then
-						pressSkill()
-						nextSkill = os.clock() + CFG.skillInterval
-					end
+					-- 技能改由独立 worker 统一释放（见 startSkillWorker），此处不再重复触发
 				end
 				if not state.active or not alive() then break end
 
@@ -1524,6 +1610,16 @@ local function autoLoop()
 			end
 			state.phase = "待机"
 			state.fishName = "无"
+			-- 一轮已钓完（收获完成、下轮未抛竿）：若卖鱼/任务请求让位，在此安全点停止，
+			-- 不打断当前轮。清理结束态，让等待方通过 state.active 感知。
+			if state.stopWhenRoundDone then
+				state.stopWhenRoundDone = false
+				state.active = false
+				state.fishName = "无"
+				local fp3 = getFP()
+				pcall(function() if fp3 then fp3:Fire(false) end end)
+				break
+			end
 			task.wait(0.25)
 		end
 	end
@@ -1533,6 +1629,7 @@ end
 
 startAuto = function(silent)
 	if state.active then return end
+	state.stopWhenRoundDone = false  -- 清除上一轮可能残留的让位请求，避免刚启动就被停
 	if not equipRod() then return end
 	local fp, fc = getFP(), getFC()
 	if not fp or not fc then
@@ -1564,6 +1661,24 @@ stopAuto = function(silent)
 		state.conn = nil
 	end
 	if not silent then notify("自动钓鱼已停止 · 本次钓到 " .. state.caught .. " 条") end
+end
+
+-- 请求「钓完当前这一轮再停」，不打断正在进行的钓鱼：
+-- 设置标志后轮询等待 autoLoop 在收获后的安全点自然退出；超时(卡死/咬钩超时兜底)才硬停。
+-- 返回 true 表示钓鱼已停、可以安全执行卖鱼/接任务。
+waitFishingRoundDone = function(timeout)
+	if not state.active then return true end
+	state.stopWhenRoundDone = true
+	local deadline = os.clock() + (timeout or 40)
+	while state.active and alive() and os.clock() < deadline do
+		task.wait(0.2)
+	end
+	if state.active then
+		-- 兜底：这一轮异常卡住（如无人收线），强制停止
+		state.stopWhenRoundDone = false
+		stopAuto(true)
+	end
+	return not state.active
 end
 
 -- ===================== 7. 车辆平移与岛屿导航 =====================
@@ -1967,7 +2082,20 @@ local fishToggle = fgLeft:AddToggle("AutoFishEnabled", {
 	Default = false,
 	Callback = function(v)
 		state.lastToggle = os.clock()
-		if v then startAuto(false) else stopAuto(false) end
+		if v then
+			startAuto(false)
+		else
+			stopAuto(false)
+			-- 联动：手动关钓鱼时技能开关也跟着关（用户认可此行为）；
+			-- 但技能已改为独立 worker，之后重新打开技能开关即可单独生效。
+			-- 这里直接改状态+停 worker（Obsidian 的 SetValue 不保证触发 Callback），SetValue 仅用于同步 UI 显示。
+			if state.skillEnabled then
+				state.skillEnabled = false
+				CFG.useSkill = false
+				stopSkillWorker()
+				pcall(function() skillToggle:SetValue(false) end)
+			end
+		end
 	end,
 })
 -- 使用新的唯一控件 ID，避免旧版 Obsidian 配置/控件缓存残留影响开关。
@@ -1978,6 +2106,7 @@ local skillToggle = fgLeft:AddToggle("AutoUseSkillEnabled_v2", {
 		local enabled = (v == true)
 		state.skillEnabled = enabled
 		CFG.useSkill = enabled -- 保留旧配置字段兼容性
+		if enabled then startSkillWorker() else stopSkillWorker() end
 	end,
 })
 fgLeft:AddToggle("AutoQuest", {
@@ -2029,6 +2158,261 @@ ngRight:AddButton({
 ngRight:AddButton({ Text = "下车", Func = function() notify(exitCar() and "已下车" or "当前未在驾驶座") end })
 ngRight:AddButton({ Text = "停止导航 / 停车", Func = function() stopNav(false) end })
 
+-- ---------- 功能入口（远程打开，无需靠近NPC） ----------
+local tabUtil = Window:AddTab("功能入口", "cube")
+local ugG = tabUtil:AddLeftGroupbox("抽卡")
+local ugM = tabUtil:AddRightGroupbox("市场与宝箱")
+local function remoteOpen(ctrlName, method)
+	local ok, mod = pcall(function() return require(RS.Controllers:FindFirstChild(ctrlName)) end)
+	if not ok or type(mod) ~= "table" then notify("控制器不可用：" .. ctrlName) return end
+	local fn = mod[method or "Open"]
+	if type(fn) ~= "function" then notify("入口不存在：" .. ctrlName) return end
+	local ok2, e = pcall(function() return fn(mod) end)
+	notify(ok2 and ("已打开 " .. ctrlName) or ("打开失败：" .. tostring(e):sub(1, 36)))
+end
+-- ===== 自动卖鱼：找最近鱼贩→微步靠近→Sell All→Confirm（实测流程） =====
+local function findFishMerchant()
+	local islands=WS:FindFirstChild("World") and WS.World:FindFirstChild("Islands")
+	local char=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+	if not islands or not char then return nil,math.huge end
+	local best,bestD=nil,math.huge
+	for _,is in ipairs(islands:GetChildren()) do
+		local inter=is:FindFirstChild("Interactives")
+		if inter then for _,c in ipairs(inter:GetChildren()) do
+			local n=c.Name:lower()
+			if (n:find("fish_seller") or n:find("fish_merchant")) and c:IsA("Model") then
+				local h=c:FindFirstChild("HumanoidRootPart")
+				if h then local d=(h.Position-char.Position).Magnitude; if d<bestD then bestD=d;best=c end end
+			end
+		end end
+	end
+	return best,bestD
+end
+local function sellAllFish(immediate)
+	if state.selling then notify("卖鱼进行中") return false end
+	-- 优先级：任务 > 卖鱼。任务在跑/正在接任务时，卖鱼直接放弃本次（下个周期再触发）
+	if state.busyJob == "quest" or quest.busy then return false end
+	if fishCount() <= 0 then notify("库存为 0，无需卖出") return false end  -- 库存为 0 不卖（自动/手动都拦）
+	state.selling=true
+	state.busyJob="sell"
+	state.sellAbort=false
+	local wasActive=state.active
+	local wasSkill=state.skillEnabled
+	local function restoreAfterSell()
+		state.selling=false
+		local tookOver = state.busyJob ~= "sell"  -- 任务是否已接管锁
+		if not tookOver then state.busyJob=nil end
+		if wasSkill then
+			state.skillEnabled=true; startSkillWorker()
+			pcall(function() skillToggle:SetValue(true) end)
+		end
+		-- 被任务接管(quest 占用)时不自行恢复钓鱼，交给任务流程统一恢复，避免抢开
+		if tookOver then return end
+		if wasActive then state.wanted=true end  -- 卖鱼前用户在钓鱼，恢复其意愿
+		if wasActive and state.wanted and alive() then pcall(startAuto,true) end
+	end
+	-- 技能 worker 先停（不影响当前钓鱼轮次）；wanted=false 防守护在这一轮结束前抢开
+	if wasSkill then
+		state.skillEnabled=false; stopSkillWorker()
+		pcall(function() skillToggle:SetValue(false) end)  -- 同步 UI 显示
+	end
+	if wasActive then state.wanted=false end
+	task.spawn(function()
+		if wasActive and immediate then
+			-- 立即卖出：不等待当前这一轮，硬停钓鱼线程并 FishGiveUp 强退游戏内钓鱼态
+			stopAuto(true)
+			pcall(giveUpFishing)
+			task.wait(0.3)
+		elseif wasActive then
+			-- 等当前这一轮钓完再停钓鱼：不打断正在进行的收线/收获，避免半途打断。
+			-- 期间若任务抢占（sellAbort），立即让位中止。
+			state.stopWhenRoundDone = true
+			local deadline = os.clock() + 40
+			while state.active and alive() and os.clock() < deadline do
+				if state.sellAbort then
+					state.stopWhenRoundDone = false
+					notify("卖鱼让位任务，已中止"); restoreAfterSell(); return
+				end
+				task.wait(0.2)
+			end
+			if state.active then  -- 这一轮异常卡住，兜底硬停
+				state.stopWhenRoundDone = false
+				stopAuto(true)
+			end
+		end
+		if state.sellAbort then notify("卖鱼让位任务，已中止"); restoreAfterSell(); return end
+		local npc,dist=findFishMerchant()
+		if not npc then notify("找不到鱼贩NPC"); restoreAfterSell(); return end
+		local hrp=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+		local nh=npc.HumanoidRootPart
+		local pp=nh and nh:FindFirstChildOfClass("ProximityPrompt")
+		if not (hrp and nh and pp) then notify("鱼贩交互异常"); restoreAfterSell(); return end
+		-- 记录卖鱼前的位置，卖完微步平移回原位（不传送）
+		local returnCF = hrp.CFrame
+		local function returnToOrigin()
+			if not hrp or not hrp.Parent then return end
+			local target = returnCF.Position
+			for i=1,600 do
+				if not hrp.Parent then break end
+				local d=(hrp.Position-target).Magnitude
+				if d<=1.2 then break end
+				local dir=(target-hrp.Position).Unit
+				pcall(function() hrp.CFrame=hrp.CFrame+dir*math.min(1.5,d); hrp.AssemblyLinearVelocity=Vector3.zero end)
+				task.wait(0.02)
+			end
+		end
+		-- 微步靠近到9米（鱼贩12米内才认sell），途中被任务抢占则中止
+		for i=1,300 do
+			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
+			local d=(hrp.Position-nh.Position).Magnitude; if d<=9 then break end
+			local dir=(nh.Position-hrp.Position).Unit; pcall(function() hrp.CFrame=hrp.CFrame+dir*math.min(1.5,d-9) end); task.wait(0.02)
+		end
+		task.wait(0.3)
+		pcall(function() firesignal(pp.Triggered,pp) end)
+		-- 分段等待对话加载，期间可被任务抢占（每 0.3s 检查一次）
+		for _ = 1, 9 do
+			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
+			task.wait(0.3)
+		end
+		local function clickOpt(name)
+			local dlg = me.PlayerGui and me.PlayerGui:FindFirstChild("Dialogue")
+			local f = dlg and dlg:FindFirstChild("Frame")
+			local a = f and f:FindFirstChild("Actions")
+			if not a then return false end
+			local target = tostring(name or ""):lower()
+			for _, c in ipairs(a:GetDescendants()) do
+				if c:IsA("TextButton") or c:IsA("ImageButton") then
+					local texts = {}
+					local title = c:FindFirstChild("Title")
+					if title then
+						local ok, x = pcall(function() return title.Text end)
+						if ok and x then texts[#texts + 1] = x end
+					end
+					if c:IsA("TextButton") then
+						local ok, x = pcall(function() return c.Text end)
+						if ok and x then texts[#texts + 1] = x end
+					end
+					for _, x in ipairs(texts) do
+						if tostring(x):lower():find(target, 1, true) then
+							pcall(function()
+								if type(firesignal) == "function" then
+									firesignal(c.Activated)
+									pcall(function() firesignal(c.MouseButton1Click) end)
+								end
+							end)
+							return true
+						end
+					end
+				end
+			end
+			return false
+		end
+		if not clickOpt("Sell All") then notify("未找到 Sell All 选项"); returnToOrigin(); restoreAfterSell(); return end
+		for _ = 1, 8 do
+			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
+			task.wait(0.3)
+		end
+		if clickOpt("Confirm") then notify("已确认出售") else notify("未找到确认选项") end
+		task.wait(2)
+		-- 卖完会停在 "Sold x fish for ..." 结果页，必须点 Goodbye 关掉对话，否则卡住
+		for k=1,3 do
+			if clickOpt("Goodbye") then break end
+			task.wait(0.5)
+		end
+		task.wait(0.5)
+		local dlg=me.PlayerGui.Dialogue and me.PlayerGui.Dialogue:FindFirstChild("Frame")
+		local okv,dv=pcall(function() return dlg and dlg.Visible end)
+		if okv and dv then
+			-- 兜底：再找一次（有的版本按钮叫 Bye / Close）
+			for _,nm in ipairs({"Goodbye.","Bye","Close"}) do if clickOpt(nm) then break end end
+		end
+		-- 卖完微步平移回卖鱼前的位置，再恢复钓鱼
+		returnToOrigin()
+		notify("卖鱼完成，已回到原位置")
+		restoreAfterSell()
+	end)
+	return true
+end
+ugG:AddButton({ Text = "Aura 光环抽卡", Func = function() remoteOpen("AuraGachaController", "Open") end })
+ugG:AddButton({ Text = "Skill 技能抽卡", Func = function() remoteOpen("SkillGachaController", "Open") end })
+ugG:AddButton({ Text = "units 角色抽卡", Func = function() remoteOpen("UnitGachaController", "OpenFor") end })
+ugG:AddButton({ Text = "Unit Skill 角色技能", Func = function() remoteOpen("UnitSkillGachaController", "Open") end })
+ugM:AddButton({ Text = "Skill Market 技能市场", Func = function()
+	local ps = me.PlayerGui:FindFirstChild("PremiumSkill")
+	local f = ps and ps:FindFirstChild("Frame")
+	if f then pcall(function() f.Visible = true end); notify("已打开 Skill Market") else notify("Skill Market 界面不存在") end
+end })
+ugM:AddButton({ Text = "Ocean Chest 海洋箱", Func = function()
+	local ok, mod = pcall(function() return require(RS.Controllers.CrateGachaController) end)
+	if ok then pcall(function() mod._crateId = "crate_ocean_chest" end) end
+	remoteOpen("CrateGachaController", "Open")
+end })
+ugM:AddButton({ Text = "Dragon Chest 龙箱", Func = function()
+	local ok, mod = pcall(function() return require(RS.Controllers.CrateGachaController) end)
+	if ok then pcall(function() mod._crateId = "crate_dragon_chest" end) end
+	remoteOpen("CrateGachaController", "Open")
+end })
+ugM:AddLabel("以上均为远程打开界面，无需靠近NPC。打开后在游戏界面里点 X1/X10 抽卡并确认支付。")
+
+-- ---------- 自动卖鱼（独立标签页） ----------
+local sellCfg = {
+	enabled = false,        -- 库存达标自动卖出
+	threshold = 60,         -- 库存 ≥ 该值触发卖出
+	timerEnabled = false,   -- 定时自动卖出
+	intervalMin = 30,       -- 定时间隔（分钟）
+	nextAt = 0,             -- 下次定时卖出时间戳（os.time）
+}
+local tabSell = Window:AddTab("自动卖鱼", "fish")
+local sgLeft = tabSell:AddLeftGroupbox("卖出设置")
+local sgRight = tabSell:AddRightGroupbox("实时状态")
+
+sgLeft:AddToggle("AutoSellByStock", {
+	Text = "库存达标自动卖出",
+	Default = false,
+	Callback = function(v)
+		sellCfg.enabled = (v == true)
+		notify(sellCfg.enabled and ("库存 ≥ " .. sellCfg.threshold .. " 自动卖出已开启") or "库存达标自动卖出已关闭")
+	end,
+})
+sgLeft:AddSlider("AutoSellThreshold", {
+	Text = "库存阈值（条）",
+	Default = sellCfg.threshold,
+	Min = 1,
+	Max = 500,
+	Rounding = 0,
+	Compact = false,
+	Tooltip = "库存达到该数量时自动卖出；库存为 0 永不触发。",
+	Callback = function(v)
+		sellCfg.threshold = math.max(1, math.floor(tonumber(v) or 60))
+	end,
+})
+sgLeft:AddToggle("AutoSellByTimer", {
+	Text = "定时自动卖出",
+	Default = false,
+	Callback = function(v)
+		sellCfg.timerEnabled = (v == true)
+		sellCfg.nextAt = os.time() + sellCfg.intervalMin * 60
+		notify(sellCfg.timerEnabled and ("每 " .. sellCfg.intervalMin .. " 分钟自动卖出") or "定时自动卖出已关闭")
+	end,
+})
+sgLeft:AddSlider("AutoSellInterval", {
+	Text = "定时间隔（分钟）",
+	Default = sellCfg.intervalMin,
+	Min = 1,
+	Max = 120,
+	Rounding = 0,
+	Compact = false,
+	Tooltip = "开启定时卖出后，每隔该时长自动卖出一次。",
+	Callback = function(v)
+		sellCfg.intervalMin = math.max(1, math.floor(tonumber(v) or 30))
+		sellCfg.nextAt = os.time() + sellCfg.intervalMin * 60
+	end,
+})
+sgLeft:AddButton({ Text = "立即卖鱼（等这轮钓完）", Func = function() sellAllFish(false) end })
+sgLeft:AddButton({ Text = "立即卖出（马上卖/强退当前轮）", Func = function() sellAllFish(true) end })
+local sellStatusLbl = addWrapLabel(sgRight, "库存：0 条")
+addWrapLabel(sgRight, "库存为 0 时不触发卖出；自动卖出会等这一轮钓完再停，卖完平移回原位再恢复。")
+
 -- 防掉线：20 分钟无操作时模拟一次点击（挂机钓鱼必备）
 local AFK_CONN
 local function setAntiAfk(on)
@@ -2068,6 +2452,7 @@ local qTick, qActive = 0, false
 task.spawn(function()
 	while alive() do
 		qTick = qTick + 1
+		local invCount = fishCount()
 		if qTick % 5 == 1 then qActive = hasActiveQuest() end
 		if qTick % 3 == 1 then
 			local current = detectCurrentIsland and detectCurrentIsland() or nil
@@ -2087,6 +2472,28 @@ task.spawn(function()
 			end
 			pcall(function() statusLbl:SetText(txt) end)
 		end
+		-- 自动卖鱼调度：库存为 0 / 任务占用 时跳过；库存达标 / 定时到点任一满足即卖
+		-- 任务优先级最高：任务在跑(busyJob=quest 或 quest.busy)时绝不发起卖鱼，避免撞车
+		if not state.selling and not state.busyJob and not quest.busy and invCount > 0 then
+			local due = (sellCfg.enabled and invCount >= sellCfg.threshold)
+				or (sellCfg.timerEnabled and os.time() >= sellCfg.nextAt)
+			if due then
+				sellCfg.nextAt = os.time() + sellCfg.intervalMin * 60
+				sellAllFish()
+			end
+		end
+		if sellStatusLbl then
+			local txt = string.format("当前库存：%d 条\n库存达标：%s（≥ %d）\n定时卖出：%s",
+				invCount, sellCfg.enabled and "开" or "关", sellCfg.threshold,
+				sellCfg.timerEnabled and "开" or "关")
+			if sellCfg.timerEnabled then
+				local left = math.max(0, sellCfg.nextAt - os.time())
+				txt = txt .. string.format(" · 剩余 %02d:%02d", math.floor(left / 60), left % 60)
+			end
+			if state.selling then txt = txt .. "\n正在卖出…" end
+			if state.busyJob == "quest" then txt = txt .. "\n[任务作业中·卖鱼让位]" end
+			pcall(function() sellStatusLbl:SetText(txt) end)
+		end
 		-- 被任务/错误自动停止时同步开关显示
 		if fishToggle.Value ~= state.active and not state.pausedByQuest and os.clock() - state.lastToggle > 1.5 then
 			pcall(function() fishToggle:SetValue(state.active) end)
@@ -2097,6 +2504,7 @@ end)
 
 -- ===================== 10. 启动收尾 =====================
 notify("钓鱼大师（优化版）已加载 · 站在水边即可开始")
+if state.skillEnabled then startSkillWorker() end  -- 技能开关默认开启时启动独立 worker
 if CFG.autoRepeatQuest then
 	task.spawn(function()
 		task.wait(1)
@@ -2109,6 +2517,9 @@ env.__FISH_MASTER = {
 	CAR_CFG = CAR_CFG,
 	state = state,
 	skillToggle = skillToggle,
+	fishToggle = fishToggle,
+	skillWorker = skillWorker,
+	giveUpFishing = giveUpFishing,
 	quest = quest,
 	nav = nav,
 	ISLANDS = ISLANDS,
@@ -2133,6 +2544,9 @@ env.__FISH_MASTER = {
 	nearestQuestNPC = nearestQuestNPC,
 	hasActiveQuest = hasActiveQuest,
 	getCurrentIsland = detectCurrentIsland,
+	sellAllFish = sellAllFish,
+	findFishMerchant = findFishMerchant,
+	sellCfg = sellCfg,
 }
 -- 兼容旧版外部脚本
 env.__AUTO_FISH = env.__FISH_MASTER
