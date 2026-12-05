@@ -6830,7 +6830,7 @@ local SoloTab = Window:AddTab("独立项目")
 local SoloSection = SoloTab:AddSection("独立项目")
 
 SoloSection:AddButton({
-    Name = "Kaiju Alpha",
+    Name = "1. Kaiju Alpha",
     Callback = function()
         if getgenv().WuLoadKaijuAlpha then
             getgenv().WuLoadKaijuAlpha(true)
@@ -6841,7 +6841,7 @@ SoloSection:AddButton({
 })
 
 SoloSection:AddButton({
-    Name = "造一部手机",
+    Name = "2. 造一部手机",
     Callback = function()
         if getgenv().WuLoadPhoneTycoon then
             getgenv().WuLoadPhoneTycoon()
@@ -6852,7 +6852,7 @@ SoloSection:AddButton({
 })
 
 SoloSection:AddButton({
-    Name = "破坏布娃娃获得力量",
+    Name = "3. 破坏布娃娃获得力量",
     Callback = function()
         if getgenv().WuLoadRagdollPowers then
             getgenv().WuLoadRagdollPowers()
@@ -6863,7 +6863,7 @@ SoloSection:AddButton({
 })
 
 SoloSection:AddButton({
-    Name = "虫子进化",
+    Name = "4. 虫子进化",
     Callback = function()
         if getgenv().WuLoadBugEvolution then
             getgenv().WuLoadBugEvolution()
@@ -6874,7 +6874,7 @@ SoloSection:AddButton({
 })
 
 SoloSection:AddButton({
-    Name = "力量随机生成",
+    Name = "5. 力量随机生成",
     Callback = function()
         if getgenv().WuLoadPowerFarm then
             getgenv().WuLoadPowerFarm(true)
@@ -6885,12 +6885,23 @@ SoloSection:AddButton({
 })
 
 SoloSection:AddButton({
-    Name = "不要停下",
+    Name = "6. 不要停下",
     Callback = function()
         if getgenv().WuLoadDontStop then
             getgenv().WuLoadDontStop()
         else
             Window:Notify({Title = "提示", Content = "不要停下模块未就绪", Duration = 2})
+        end
+    end
+})
+
+SoloSection:AddButton({
+    Name = "7. 钓鱼大师",
+    Callback = function()
+        if getgenv().WuLoadFishMaster then
+            getgenv().WuLoadFishMaster()
+        else
+            Window:Notify({Title = "提示", Content = "钓鱼大师 模块未就绪", Duration = 2})
         end
     end
 })
@@ -7253,6 +7264,81 @@ task.spawn(function()
     WuShowKaijuPrompt(function()
         if getgenv().WuLoadRagdollPowers then getgenv().WuLoadRagdollPowers() end
     end, function() end, "是否加载破坏布娃娃获得力量？")
+end)
+
+-------------------------------------------------
+-- 钓鱼大师 / [Remastered] Fishing Master（独立项目）：GitHub 加载 + 服务器检测 + 防重复
+-- 分享链: https://www.roblox.com/share?code=e669367fe2f64746a112f1cdc7c046a6&type=ExperienceDetails
+-------------------------------------------------
+getgenv().WuFishMasterURL = getgenv().WuFishMasterURL
+    or "https://raw.githubusercontent.com/Minions488/--script/refs/heads/main/%E9%92%93%E9%B1%BC%E5%A4%A7%E5%B8%88%E6%BA%90%E7%A0%81.lua"
+
+-- 钓鱼大师窗口还在（没点"卸载脚本"）= 已加载
+local function WuFishMasterRunning()
+    local lib = getgenv().__FISH_OBSIDIAN
+    return getgenv().__FISH_MASTER ~= nil and type(lib) == "table" and not lib.Unloaded
+end
+
+getgenv().WuLoadFishMaster = function()
+    if getgenv().WuFishMasterLoading then return end
+    if WuFishMasterRunning() then
+        pcall(function()
+            game:GetService("StarterGui"):SetCore("SendNotification", {
+                Title = "钓鱼大师",
+                Text = "已经加载，请勿重复点击",
+                Duration = 4,
+            })
+        end)
+        return
+    end
+    getgenv().WuFishMasterLoading = true
+    local ok, err = pcall(function()
+        local raw = game:HttpGet(getgenv().WuFishMasterURL)
+        assert(type(raw) == "string" and #raw > 100, "HttpGet 失败或内容过短")
+        assert(not raw:find("<!DOCTYPE html>", 1, true), "拿到的是网页不是脚本，请检查 raw 链接")
+        local fn, compileErr = loadstring(raw)
+        assert(fn, compileErr)
+        fn()
+    end)
+    getgenv().WuFishMasterLoading = false
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "钓鱼大师",
+            Text = ok and "已加载" or "加载失败",
+            Duration = ok and 3 or 5,
+        })
+    end)
+    if not ok then warn("[巫] 钓鱼大师 加载失败:", err) end
+end
+
+task.spawn(function()
+    local FISH_ALLOWED = {
+        [99925503388128] = true, -- [Remastered] Fishing Master (start place)
+    }
+    local function isFishServer()
+        if FISH_ALLOWED[game.PlaceId] then return true end
+        -- 子场景 / 更新后 PlaceId 变化：靠游戏结构特征兜底
+        local ok, res = pcall(function()
+            local rs = game:GetService("ReplicatedStorage")
+            local ctl = rs:FindFirstChild("Controllers")
+            local inp = rs:FindFirstChild("Inputs")
+            return ctl ~= nil and ctl:FindFirstChild("FishingController") ~= nil
+                and inp ~= nil and inp:FindFirstChild("FishingContext") ~= nil
+        end)
+        return ok and res == true
+    end
+    -- 游戏资源可能晚于脚本加载，最多等 15 秒
+    local found = false
+    for _ = 1, 15 do
+        task.wait(1)
+        if isFishServer() then found = true break end
+    end
+    if not found then return end
+    if getgenv().WuFishPromptShown or WuFishMasterRunning() then return end
+    getgenv().WuFishPromptShown = true
+    WuShowKaijuPrompt(function()
+        if getgenv().WuLoadFishMaster then getgenv().WuLoadFishMaster() end
+    end, function() end, "是否加载钓鱼大师？")
 end)
 
 task.spawn(function()
