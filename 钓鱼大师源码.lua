@@ -636,7 +636,7 @@ local CFG = {
 	reelTimeout = 180,
 	collectDelay = 0.35,
 	tick = 0.1,
-	useSkill = true,
+	useSkill = false,        -- 默认关闭：加载脚本后不自动开启任何功能
 	skillInterval = 0.35,
 	skillSlots = { true, true, true, true },
 	reelMode = "fp",       -- fp=电脑端 FishingPrimary | btn=手机端按钮
@@ -644,8 +644,8 @@ local CFG = {
 	reelBurstEvery = 3.0,
 	reelBurstDuration = 0.6,
 	reelBurstInterval = 0.04,
-	autoRepeatQuest = true,
-	autoQTE = true,          -- 收线小游戏方向键自动应答
+	autoRepeatQuest = false,  -- 默认关闭：加载脚本后不自动开启任何功能
+	autoQTE = false,         -- 收线小游戏方向键自动应答（默认关闭）
 	questDifficulty = "Easy",
 }
 
@@ -660,7 +660,7 @@ local state = {
 	reelCount = 0,
 	caught = 0,
 	startTime = 0,
-	wanted = true,   -- 用户是否希望保持钓鱼：手动停止=false，任务/守护循环据此决定能否自动恢复
+	wanted = false,  -- 用户是否希望保持钓鱼：默认 false（不自动开），startAuto 时置 true
 	lastToggle = 0,  -- 最近一次用户点开关的时间（防状态同步误翻转）
 	skillEnabled = CFG.useSkill == true, -- 独立于自动钓鱼启停的技能开关状态
 	currentIsland = "检测中",
@@ -1087,78 +1087,6 @@ local function fishCount(force)
 	return n
 end
 
--- ===================== 4b. 绕路避障（Raycast 探建筑，沿墙切线绕行） =====================
--- 供卖鱼/接任务的平移与车辆导航使用。getgenv().__AVOID.enabled=false 可关闭（直走）。
-local AVOID = { enabled = true, probe = 9, side = 0, sideT = 0 }
-local avoidParamsObj
-local function avoidParams(extra)
-	if not avoidParamsObj then
-		avoidParamsObj = RaycastParams.new()
-		avoidParamsObj.FilterType = Enum.RaycastFilterType.Exclude
-	end
-	local ex = {}
-	if me.Character then ex[#ex + 1] = me.Character end
-	local cars = WS:FindFirstChild("Cars")
-	local c = cars and cars:FindFirstChild(tostring(me.UserId))
-	if c then ex[#ex + 1] = c end
-	if extra then ex[#ex + 1] = extra end
-	avoidParamsObj.FilterDescendantsInstances = ex
-	return avoidParamsObj
-end
--- 有效障碍：可碰撞，且不是脚下/斜坡一类的“地面”（法线朝上）
-local function solidHit(hit)
-	if not (hit and hit.Instance and hit.Instance.CanCollide) then return false end
-	return math.abs(hit.Normal.Y) < 0.7
-end
--- 返回本步位移向量；target 附近 4 格内的命中视为目标本体（不绕），ignore 为要忽略的目标模型
-function AVOID.avoidMove(cur, target, step, ignore)
-	local toT = target - cur
-	local dist = toT.Magnitude
-	if dist < 0.01 then return Vector3.zero end
-	local dir = toT.Unit
-	local straight = dir * math.min(step, dist)
-	if not AVOID.enabled then return straight end
-	local ok, hit = pcall(function() return WS:Raycast(cur, dir * math.min(AVOID.probe, dist), avoidParams(ignore)) end)
-	if not (ok and solidHit(hit)) or (hit.Position - target).Magnitude < 4 then
-		AVOID.sideT = 0
-		return straight
-	end
-	local n = Vector3.new(hit.Normal.X, 0, hit.Normal.Z)
-	if n.Magnitude < 0.01 then n = Vector3.new(-dir.Z, 0, dir.X) end
-	n = n.Unit
-	-- 原生切线固定为 n 的同一旋转方向；绕行“手感”(side) 锁定 1.5s，防止左右横跳
-	local tangent = Vector3.new(-n.Z, 0, n.X)
-	if AVOID.sideT == 0 or os.clock() - AVOID.sideT > 1.5 then
-		AVOID.side = (tangent:Dot(dir) >= 0) and 1 or -1
-		AVOID.sideT = os.clock()
-	end
-	local moveDir = (tangent * AVOID.side + dir * 0.25 + n * 0.15)
-	if moveDir.Magnitude < 0.01 then return straight end
-	return moveDir.Unit * math.min(step, dist)
-end
--- 车辆前方探测：命中建筑返回绕行朝向角(yaw)，否则 nil
-function AVOID.carDetourYaw(pos, lookVec, toTarget, ignore)
-	if not AVOID.enabled then return nil end
-	local d = Vector3.new(lookVec.X, 0, lookVec.Z)
-	if d.Magnitude < 0.01 then return nil end
-	local hit = WS:Raycast(pos, d.Unit * 18, avoidParams(ignore))
-	if not solidHit(hit) then return nil end
-	local n = Vector3.new(hit.Normal.X, 0, hit.Normal.Z)
-	if n.Magnitude < 0.01 then n = Vector3.new(-d.X, 0, -d.Z) end
-	n = n.Unit
-	local tangent = Vector3.new(-n.Z, 0, n.X)
-	local tt = Vector3.new(toTarget.X, 0, toTarget.Z)
-	if tt.Magnitude > 0.01 then
-		tt = tt.Unit
-		if tangent:Dot(tt) < 0 then tangent = -tangent end
-	end
-	local around = tangent + n * 0.3 + tt * 0.2
-	if around.Magnitude < 0.01 then return nil end
-	around = around.Unit
-	return math.atan2(around.X, -around.Z)
-end
-env.__AVOID = AVOID
-
 -- ===================== 5. 自动重复任务系统 =====================
 local quest = { listening = false, workerAlive = false, conns = {}, token = 0, busy = false, lastComplete = 0, seen = setmetatable({}, { __mode = "k" }) }
 
@@ -1239,31 +1167,6 @@ local function optionTextMatches(text, name)
 	return false
 end
 
-local function currentOptions()
-	local f = me.PlayerGui:FindFirstChild("Dialogue") and me.PlayerGui.Dialogue:FindFirstChild("Frame")
-	local act = f and f:FindFirstChild("Actions")
-	local r = {}
-	if act then
-		for _, c in ipairs(act:GetDescendants()) do
-			if c:IsA("TextLabel") or c:IsA("TextButton") then
-				local ok, x = pcall(function() return c.Text end)
-				local ok2, v = pcall(function() return c.Visible end)
-				if ok and ok2 and v and x and x ~= "" and x ~= "Option A" then
-					r[#r + 1] = x
-				end
-			end
-		end
-	end
-	return r
-end
-
-local function hasOpt(name)
-	for _, x in ipairs(currentOptions()) do
-		if optionTextMatches(x, name) then return true end
-	end
-	return false
-end
-
 local function clickDialogueOption(name)
 	local f = me.PlayerGui:FindFirstChild("Dialogue") and me.PlayerGui.Dialogue:FindFirstChild("Frame")
 	local actions = f and f:FindFirstChild("Actions")
@@ -1296,6 +1199,47 @@ local function clickDialogueOption(name)
 	return false
 end
 
+local function waitClickOption(name, timeout)
+	local t0 = os.clock()
+	while alive() and os.clock() - t0 < (timeout or 8) do
+		-- 对话可能被收获页挡住，等待期间持续清一次
+		if lootVisible() then pcall(collect) end
+		if clickDialogueOption(name) then
+			task.wait(0.12)
+			-- 点后若选项还在，再点一次防吞输入
+			if clickDialogueOption(name) then end
+			return true
+		end
+		task.wait(0.12)
+	end
+	return false
+end
+
+local function currentOptions()
+	local f = me.PlayerGui:FindFirstChild("Dialogue") and me.PlayerGui.Dialogue:FindFirstChild("Frame")
+	local act = f and f:FindFirstChild("Actions")
+	local r = {}
+	if act then
+		for _, c in ipairs(act:GetDescendants()) do
+			if c:IsA("TextLabel") or c:IsA("TextButton") then
+				local ok, x = pcall(function() return c.Text end)
+				local ok2, v = pcall(function() return c.Visible end)
+				if ok and ok2 and v and x and x ~= "" and x ~= "Option A" then
+					r[#r + 1] = x
+				end
+			end
+		end
+	end
+	return r
+end
+
+local function hasOpt(name)
+	for _, x in ipairs(currentOptions()) do
+		if optionTextMatches(x, name) then return true end
+	end
+	return false
+end
+
 local function dialogueOpen()
 	local d = me.PlayerGui and me.PlayerGui:FindFirstChild("Dialogue")
 	local f = d and d:FindFirstChild("Frame")
@@ -1321,23 +1265,6 @@ local function closeDialogue()
 	return not dialogueOpen()
 end
 
-local function waitClickOption(name, timeout)
-	local t0 = os.clock()
-	while alive() and os.clock() - t0 < (timeout or 8) do
-		if lootVisible() then pcall(collect) end
-		if clickDialogueOption(name) then
-			task.wait(0.18)
-			local still = false
-			for _, x in ipairs(currentOptions()) do
-				if optionTextMatches(x, name) then still = true break end
-			end
-			if still then clickDialogueOption(name) end
-			return true
-		end
-		task.wait(0.12)
-	end
-	return false
-end
 
 local function clearLootBlocking(timeout)
 	local t0 = os.clock()
@@ -1347,6 +1274,181 @@ local function clearLootBlocking(timeout)
 		task.wait(0.15)
 	end
 	return not lootVisible()
+end
+
+-- ===================== 平滑平移（锚定 + 高空巡航 + 落点贴地） =====================
+-- 旧方案的问题：① 每步只在赋值瞬间关碰撞，下一帧物理又把人从墙里“顶”出来 → 一顿一顿；
+--               ② 按目标高度直接下钻 → 钻进地里；③ 单根水平射线 + CanCollide 判断，认不全建筑。
+-- 新方案：把 HRP 锚定（整个角色不再参与碰撞/重力/被顶出），沿折线每帧按 dt 匀速移动：
+--   起点 → 升到沿途最高障碍物上方（从天空向下打射线采样，跳过不可碰撞物）→ 平飞 → 在落点上空下降；
+--   落点用向下射线校正，保证脚踩实地，绝不低于地面。结束立刻解除锚定并清速度。
+-- __FISH_MASTER.AVOID.enabled=false：关闭巡航，直线平滑平移。
+local AVOID = {
+	enabled = true,
+	speed = 95,        -- 水平/斜向巡航速度 studs/s
+	sampleStep = 8,    -- 沿途采样间距
+	clearance = 3,     -- 越过障碍物的额外净空
+	timeout = 8,       -- 单次平移最长耗时，超时直接落到终点
+	ignoreGroundNormalY = 0.5,
+}
+local _glideHrp  -- 正在被锚定的 HRP（卸载时兜底解除）
+
+local function avoidParams(extra)
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	pcall(function() rp.IgnoreWater = true end)
+	local ex = {}
+	pcall(function() if me.Character then ex[#ex + 1] = me.Character end end)
+	pcall(function() local c = WS.Cars and WS.Cars:FindFirstChild(tostring(me.UserId)); if c then ex[#ex + 1] = c end end)
+	if extra then ex[#ex + 1] = extra end
+	rp.FilterDescendantsInstances = ex
+	return rp, ex
+end
+
+-- 命中是否为需要处理的垂直障碍（车辆避障用；排除地面/斜坡与目标本体）
+local function wallHit(hit, target)
+	if not (hit and hit.Instance and hit.Instance.CanCollide) then return false end
+	if math.abs(hit.Normal.Y) >= AVOID.ignoreGroundNormalY then return false end
+	if target and (hit.Position - target).Magnitude < 5 then return false end
+	return true
+end
+
+-- 角色站立时 HRP 中心离脚底高度
+local function standHeight(hum, hrp)
+	local h = 3
+	pcall(function()
+		if hum and hum.RigType == Enum.HumanoidRigType.R15 then h = hum.HipHeight + hrp.Size.Y / 2
+		else h = 2 + hrp.Size.Y / 2 end
+	end)
+	return math.clamp(h, 2, 6)
+end
+
+-- (x,z) 处从 fromY 向下找到的第一个“实心”表面高度（跳过不可碰撞的装饰物，最多重试 6 次）
+local function solidTopY(x, z, fromY, rp, ex)
+	local origin = Vector3.new(x, fromY, z)
+	for _ = 1, 6 do
+		local hit = WS:Raycast(origin, Vector3.new(0, -(fromY + 600), 0), rp)
+		if not hit then return nil end
+		if hit.Instance.CanCollide then return hit.Position.Y end
+		ex[#ex + 1] = hit.Instance
+		rp.FilterDescendantsInstances = ex
+	end
+	return nil
+end
+
+-- 把期望落点校正到“脚踩实地”：从落点上方 8 格向下逐层找地面，
+-- 取第一个不高于 落点+5 的实心表面（低矮天花板/屋顶会被跳过；整个地形都高于落点说明埋进地形了，直接抬到地形面）。
+local function groundDest(pos, ignore)
+	local hrp = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+	local hum = me.Character and me.Character:FindFirstChildOfClass("Humanoid")
+	local sh = standHeight(hum, hrp)
+	local ok, floorY = pcall(function()
+		local rp, ex = avoidParams(ignore)
+		local origin = Vector3.new(pos.X, pos.Y + 8, pos.Z)
+		for _ = 1, 6 do
+			local hit = WS:Raycast(origin, Vector3.new(0, -40, 0), rp)
+			if not hit then return nil end
+			local inst = hit.Instance
+			if inst.CanCollide then
+				if hit.Position.Y <= pos.Y + 5 then return hit.Position.Y end
+				if inst:IsA("Terrain") then return hit.Position.Y end
+			end
+			ex[#ex + 1] = inst
+			rp.FilterDescendantsInstances = ex
+		end
+		return nil
+	end)
+	if ok and floorY then return Vector3.new(pos.X, math.max(pos.Y, floorY + sh), pos.Z) end
+	return pos
+end
+
+-- 平滑平移到 dest。opts.ignore=目标模型（射线忽略）；opts.abort=返回 true 则中断。
+-- 返回 true=到达；false=中断/失败（任何情况下都会解除锚定）
+local function glideTo(dest, opts)
+	opts = opts or {}
+	local char = me.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hrp then return false end
+	local start = hrp.Position
+	local rot = hrp.CFrame.Rotation
+	local H = Vector3.new(dest.X - start.X, 0, dest.Z - start.Z)
+	local hd = H.Magnitude
+	local pts = { start, dest }
+
+	if AVOID.enabled and hd > 14 then
+		local okP, res = pcall(function()
+			local rp, ex = avoidParams(opts.ignore)
+			local sh = standHeight(hum, hrp)
+			local fromY = math.max(start.Y, dest.Y) + 250
+			local n = math.clamp(math.ceil(hd / AVOID.sampleStep), 2, 48)
+			local top = -math.huge
+			for i = 0, n do
+				local t = i / n
+				local y = solidTopY(start.X + H.X * t, start.Z + H.Z * t, fromY, rp, ex)
+				if y and y > top then top = y end
+			end
+			local cruise = math.max(start.Y, dest.Y, top + sh + AVOID.clearance)
+			local dirH = H / hd
+			local rise, fall = math.max(cruise - start.Y, 0), math.max(cruise - dest.Y, 0)
+			local a = start + dirH * math.min(rise * 0.5, hd * 0.3)
+			local b = dest - dirH * math.min(fall * 0.5, hd * 0.3)
+			return { start, Vector3.new(a.X, cruise, a.Z), Vector3.new(b.X, cruise, b.Z), dest }
+		end)
+		if okP and res then pts = res end
+	end
+
+	-- 折线分段长度
+	local segLen, total = {}, 0
+	for i = 1, #pts - 1 do
+		segLen[i] = (pts[i + 1] - pts[i]).Magnitude
+		total = total + segLen[i]
+	end
+	local function posAt(d)
+		for i = 1, #segLen do
+			if d <= segLen[i] or i == #segLen then
+				local t = segLen[i] > 0 and math.min(d / segLen[i], 1) or 1
+				return pts[i]:Lerp(pts[i + 1], t)
+			end
+			d = d - segLen[i]
+		end
+		return pts[#pts]
+	end
+
+	local arrived, aborted = false, false
+	pcall(function()
+		hrp.Anchored = true
+		_glideHrp = hrp
+		local travelled, t0 = 0, os.clock()
+		while true do
+			local dt = math.min(RunService.Heartbeat:Wait(), 0.1)
+			if not alive() or not hrp.Parent then break end
+			if opts.abort and opts.abort() then aborted = true break end
+			local remain = total - travelled
+			if remain <= 0.05 or os.clock() - t0 > AVOID.timeout then arrived = true break end
+			-- 起步/收尾缓动，中段匀速
+			local k = math.clamp(math.min(travelled + 3, remain + 1) / 14, 0.25, 1)
+			travelled = math.min(total, travelled + AVOID.speed * k * dt)
+			hrp.CFrame = CFrame.new(posAt(travelled)) * rot
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+		end
+		if arrived and hrp.Parent then hrp.CFrame = CFrame.new(dest) * rot end
+	end)
+	pcall(function()
+		if hrp and hrp.Parent then
+			hrp.Anchored = false
+			hrp.AssemblyLinearVelocity = Vector3.zero
+		end
+	end)
+	_glideHrp = nil
+	return arrived and not aborted
+end
+AVOID.glideTo, AVOID.groundDest = glideTo, groundDest
+AVOID.release = function()
+	local h = _glideHrp
+	_glideHrp = nil
+	if h then pcall(function() h.Anchored = false end) end
 end
 
 local function approachNPC(npc, maxDist)
@@ -1360,28 +1462,14 @@ local function approachNPC(npc, maxDist)
 		task.wait(0.25)
 	end
 	maxDist = maxDist or 10
-	-- 先平移靠近，再微调，避免一步穿模导致对话打不开
-	pcall(function()
-		local dir = (hrp.Position - nh.Position)
-		if dir.Magnitude < 0.1 then dir = nh.CFrame.LookVector else dir = dir.Unit end
-		hrp.CFrame = CFrame.new(nh.Position + dir * math.max(4, maxDist - 1.5), nh.Position)
-		hrp.AssemblyLinearVelocity = Vector3.zero
-	end)
-	task.wait(0.15)
-	for _ = 1, 40 do
-		if not alive() then return false end
-		local d = (hrp.Position - nh.Position).Magnitude
-		if d <= maxDist then return true end
-		local dir = (nh.Position - hrp.Position)
-		if dir.Magnitude > 0.05 then
-			pcall(function()
-				hrp.CFrame = hrp.CFrame + AVOID.avoidMove(hrp.Position, nh.Position, math.min(2.2, d - maxDist + 0.5), npc)
-				hrp.AssemblyLinearVelocity = Vector3.zero
-			end)
-		end
-		task.wait(0.03)
-	end
-	return (hrp.Position - nh.Position).Magnitude <= maxDist + 2
+	-- 平滑平移到 NPC 旁（落点按 NPC 脚下地面校正）
+	local away = Vector3.new(hrp.Position.X - nh.Position.X, 0, hrp.Position.Z - nh.Position.Z)
+	if away.Magnitude < 0.1 then away = Vector3.new(nh.CFrame.LookVector.X, 0, nh.CFrame.LookVector.Z) end
+	if away.Magnitude < 0.1 then away = Vector3.new(0, 0, 1) end
+	local dest = groundDest(nh.Position + away.Unit * math.max(4, maxDist - 1.5), npc)
+	glideTo(dest, { ignore = npc })
+	task.wait(0.1)
+	return alive() and (hrp.Position - nh.Position).Magnitude <= maxDist + 2
 end
 
 local function acceptCurrentQuest()
@@ -1411,40 +1499,29 @@ local function acceptCurrentQuest()
 		for _, o in ipairs({ "Back", "Not yet.", "OK", "Abandon" }) do clickDialogueOption(o) end
 		task.wait(0.5)
 	end
-	local function fireNpcPrompt(pp)
-		if not pp then return end
+	if not reuse then
+		local pp = npc:FindFirstChild("HumanoidRootPart") and npc.HumanoidRootPart:FindFirstChildOfClass("ProximityPrompt")
+		if not pp then notify("接任务失败：NPC 无对话提示", 3) return false end
 		pcall(function()
 			if type(fireproximityprompt) == "function" then
 				fireproximityprompt(pp)
-			elseif type(firesignal) == "function" then
+			else
 				firesignal(pp.Triggered, pp)
+			end
+		end)
+		pcall(function()
+			if type(firesignal) == "function" then
 				firesignal(pp.Triggered, me)
-				pcall(function() firesignal(pp.PromptButtonHoldBegan, me) end)
-				pcall(function() firesignal(pp.PromptButtonHoldEnded, me) end)
+				firesignal(pp.PromptButtonHoldBegan, me)
+				firesignal(pp.PromptButtonHoldEnded, me)
 			end
 		end)
 	end
 
-	if not reuse then
-		local pp = npc:FindFirstChild("HumanoidRootPart") and npc.HumanoidRootPart:FindFirstChildOfClass("ProximityPrompt")
-		if not pp then notify("接任务失败：NPC 无对话提示", 3) return false end
-		pcall(giveUpFishing)
-		task.wait(0.15)
-		fireNpcPrompt(pp)
-	end
-
 	local t0 = os.clock()
-	local retried = false
 	while alive() and os.clock() - t0 < 15 do
 		if lootVisible() then clearLootBlocking(1.5) end
 		if #currentOptions() > 0 then break end
-		-- 3 秒仍无选项：再退一次钓鱼态并重开对话
-		if not retried and os.clock() - t0 > 3 then
-			retried = true
-			pcall(giveUpFishing)
-			local pp = npc:FindFirstChild("HumanoidRootPart") and npc.HumanoidRootPart:FindFirstChildOfClass("ProximityPrompt")
-			fireNpcPrompt(pp)
-		end
 		task.wait(0.2)
 	end
 
@@ -1452,11 +1529,8 @@ local function acceptCurrentQuest()
 		if not returnCF then return end
 		local hrp = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
 		if not hrp then return end
-		pcall(function()
-			hrp.CFrame = returnCF
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-		end)
+		glideTo(groundDest(returnCF.Position))  -- 平滑回到接任务前的位置
+		pcall(function() hrp.CFrame = CFrame.new(hrp.Position) * returnCF.Rotation end)
 	end
 
 	-- 重复任务常见终点按钮：Let's Go / Let's go
@@ -1514,10 +1588,9 @@ local function acceptCurrentQuest()
 		return true
 	end
 
-	-- 最后兜底：只点 Let's Go 类，避免误点 Goodbye / Keep Going
+	-- 最后兜底：扫描当前选项里带 go 的按钮
 	for _, x in ipairs(currentOptions()) do
-		local n = normOpt(x)
-		if n:find("letsgo", 1, true) or n == "letsgo" then
+		if normOpt(x):find("go", 1, true) then
 			if waitClickOption(x, 4) then
 				notify("任务已重复接取 (" .. tostring(x) .. ")", 3)
 				task.wait(0.3)
@@ -1557,8 +1630,6 @@ local function questJob(startDelay, fn)
 			-- 等这一轮钓完再停，不打断当前钓鱼（收获后安全点退出）
 			waitFishingRoundDone()
 		end
-		-- 强制退出游戏内钓鱼态，否则靠近/对话 NPC 常被拦截
-		pcall(giveUpFishing)
 		if startDelay and startDelay > 0 then task.wait(startDelay) end
 		-- 暂停钓鱼后立刻清收获页，避免与接任务对话抢点击
 		pcall(clearLootBlocking, 3)
@@ -2260,17 +2331,35 @@ local function travelTo(id)
 		end
 
 		local wantYaw = math.atan2(dx, -dz)
-		-- 绕路避障：前方 18m 有建筑就转向沿墙绕，绕行朝向保持 1.2s 再重新探测；离终点 200m 内不绕
+		-- 车辆避障：斜坡(法线Y>=0.5)直接开过不绕；仅遇垂直墙才沿切线绕
+		-- （车辆无法凭空抬升翻墙，切向绕是车唯一合理方式；高度分层用于角色平移）
+		-- 每 0.15s 探测一次；命中后绕行朝向保持 1.2s，避免每帧重算在墙边来回抖
+		local carDir = main.CFrame.LookVector
+		local avoiding = false
 		if dist > 200 and AVOID.enabled then
 			if os.clock() < detourUntil and detourYaw then
-				wantYaw = detourYaw
+				avoiding, wantYaw = true, detourYaw
 			else
 				detourT = detourT + stepDt
 				if detourT >= 0.15 then
 					detourT = 0
-					local okd, yaw = pcall(AVOID.carDetourYaw, p + Vector3.new(0, 2, 0), main.CFrame.LookVector, Vector3.new(dx, 0, dz), car)
-					detourYaw = okd and yaw or nil
-					if detourYaw then detourUntil = os.clock() + 1.2; wantYaw = detourYaw end
+					local okCar, carHit = pcall(function()
+						return WS:Raycast(p + Vector3.new(0, 2, 0), Vector3.new(carDir.X, 0, carDir.Z).Unit * 18, (avoidParams(car)))
+					end)
+					if okCar and wallHit(carHit, nil) then
+						local n = Vector3.new(carHit.Normal.X, 0, carHit.Normal.Z)
+						if n.Magnitude < 0.01 then n = Vector3.new(-carDir.X, 0, -carDir.Z) end
+						n = n.Unit
+						local tangent = Vector3.new(-n.Z, 0, n.X)
+						local toTgt = Vector3.new(dx, 0, dz).Unit
+						if tangent:Dot(toTgt) < 0 then tangent = -tangent end
+						local around = (tangent + n * 0.3 + toTgt * 0.2).Unit
+						detourYaw = math.atan2(around.X, -around.Z)
+						detourUntil = os.clock() + 1.2
+						avoiding, wantYaw = true, detourYaw
+					else
+						detourYaw = nil
+					end
 				end
 			end
 		end
@@ -2302,7 +2391,9 @@ local function travelTo(id)
 		-- 使用真实时间按 0.25s 采样判断是否停滞
 		stallSampleAcc = stallSampleAcc + stepDt
 		if stallSampleAcc >= 0.25 then
-			if ad <= math.rad(CAR_CFG.turnGate) then
+			if avoiding then
+				stallT = 0  -- 绕障中暂不判停滞（绕行时可能暂时远离目标）
+			elseif ad <= math.rad(CAR_CFG.turnGate) then
 				if (lastDist - dist) < 0.6 then
 					stallT = stallT + stallSampleAcc
 				else
@@ -2333,150 +2424,188 @@ stopNav = function(silent)
 end
 
 -- ===================== 8b. FPS 优化 / 防掉线 =====================
--- FPS Boost：只改运行时实例，可完整恢复。一次性分片扫描 Workspace + DescendantAdded 增量处理，
--- 之后只对“特效缓存列表”每 5s 按距离重调，不再每 4s 整个 game:GetDescendants() 扫两遍。
+-- FPS Boost：只改运行时实例，可完整恢复。开启时分帧扫描一遍 Workspace，之后不轮询，
+-- 只靠 DescendantAdded 事件处理新出现的物体。
 local FPS = {}
 do
-	local enabled, token, hook = false, 0, nil
-	local cfg = { rateCap = 25, farDist = 200, removeTexture = true }
-	local savedTex = setmetatable({}, { __mode = "k" })
-	local savedFx = setmetatable({}, { __mode = "k" })
-	local fxList, fxSet = {}, setmetatable({}, { __mode = "k" })
-	FPS.stats = {}
+	-- 一次性处理：开启时扫描一遍 Workspace（分帧，不卡），之后不再轮询；
+	-- 仅靠 DescendantAdded 事件顺手处理“新出现”的物体，所以既不会越跑越卡，新特效也不会漏。
+	-- 所有改动都记录原值，关闭时完整恢复。角色/NPC（带 Humanoid 的模型）不动，避免鱼竿、脸、动作异常。
+	local enabled, token = false, 0
+	local hooks = {}
+	local function weak() return setmetatable({}, { __mode = "k" }) end
+	local sv, count, protCache
+	local FX = { ParticleEmitter = true, Trail = true, Beam = true, Smoke = true, Fire = true, Sparkles = true }
+	local POST = { BloomEffect = true, BlurEffect = true, SunRaysEffect = true, DepthOfFieldEffect = true }
+	local TEX = { Decal = true, Texture = true }
+	local KEEP_MAT = { Neon = true, Glass = true, ForceField = true }
+	local SA = { "ColorMap", "NormalMap", "MetalnessMap", "RoughnessMap" }
 
-	local function inCharacter(d)
-		local m = d.Parent
-		while m and m ~= WS do
-			if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then return true end
+	local function reset()
+		sv = { tex = weak(), mesh = weak(), part = weak(), sa = weak(), fx = weak(), post = weak(), env = {} }
+		count = { tex = 0, mesh = 0, part = 0, fx = 0, sa = 0, post = 0, env = 0 }
+		protCache = weak()
+	end
+	reset()
+	FPS.stats = count
+
+	-- 带 Humanoid 的模型（玩家/NPC）下的东西不动；按直接父级缓存结果
+	local function protectedParent(p)
+		if not p or p == WS then return false end
+		local c = protCache[p]
+		if c ~= nil then return c end
+		local r = false
+		local m = p
+		for _ = 1, 8 do
+			if not m or m == WS then break end
+			if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then r = true break end
 			m = m.Parent
 		end
-		return false
+		protCache[p] = r
+		return r
 	end
-	local function register(d)
-		if d:IsA("Decal") or d:IsA("Texture") then
-			if cfg.removeTexture and d.Name ~= "face" and savedTex[d] == nil and not inCharacter(d) then
-				local ok, tex = pcall(function() return d.Texture end)
-				if ok and tex and tex ~= "" then
-					savedTex[d] = tex
-					pcall(function() d.Texture = "" end)
-					FPS.stats.tex = (FPS.stats.tex or 0) + 1
-				end
-			end
-		elseif d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then
-			if not fxSet[d] then
-				fxSet[d] = true
-				fxList[#fxList + 1] = d
+
+	local function postOff(c)
+		if POST[c.ClassName] and sv.post[c] == nil then
+			local ok, en = pcall(function() return c.Enabled end)
+			if ok and en then
+				sv.post[c] = true
+				pcall(function() c.Enabled = false end)
+				count.post = count.post + 1
 			end
 		end
 	end
-	local function fxPos(d)
-		local p = d.Parent
-		if not p then return nil end
-		if p:IsA("Attachment") then return p.WorldPosition end
-		if p:IsA("BasePart") then return p.Position end
-		local bp = d:FindFirstAncestorWhichIsA("BasePart")
-		return bp and bp.Position or nil
-	end
-	local function tune()
-		local hrp = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
-		if not hrp then return end
-		local pos = hrp.Position
-		local far, capped = 0, 0
-		local i = #fxList
-		local n = 0
-		while i >= 1 do
-			local d = fxList[i]
-			if not d.Parent then
-				fxList[i] = fxList[#fxList]
-				fxList[#fxList] = nil
-			else
-				local fp = fxPos(d)
-				if fp then
-					local st = savedFx[d]
-					if (fp - pos).Magnitude > cfg.farDist then
-						local ok, en = pcall(function() return d.Enabled end)
-						if ok and en then
-							st = st or {}
-							st.off, st.enabled = true, true
-							savedFx[d] = st
-							pcall(function() d.Enabled = false end)
-						end
-						if st and st.off then far = far + 1 end
-					else
-						if st and st.off then  -- 玩家走近了：恢复被我们关掉的特效
-							pcall(function() d.Enabled = st.enabled end)
-							st.off = nil
-						end
-						if d:IsA("ParticleEmitter") then
-							local ok, rate = pcall(function() return d.Rate end)
-							if ok and rate and rate > cfg.rateCap then
-								st = st or {}
-								st.rate = st.rate or rate
-								savedFx[d] = st
-								pcall(function() d.Rate = cfg.rateCap end)
-								capped = capped + 1
-							end
-						end
+
+	local function register(d)
+		local cn = d.ClassName
+		if TEX[cn] then
+			if sv.tex[d] == nil and d.Name ~= "face" and not protectedParent(d.Parent) then
+				local t = d.Texture
+				if t ~= "" then sv.tex[d] = t d.Texture = "" count.tex = count.tex + 1 end
+			end
+		elseif FX[cn] then
+			if sv.fx[d] == nil and not protectedParent(d.Parent) and d.Enabled then
+				sv.fx[d] = true
+				d.Enabled = false
+				count.fx = count.fx + 1
+			end
+		elseif cn == "SurfaceAppearance" then
+			if sv.sa[d] == nil and not protectedParent(d.Parent) then
+				local saved = {}
+				for _, k in ipairs(SA) do
+					local ok, v = pcall(function() return d[k] end)
+					if ok and v and v ~= "" then
+						saved[k] = v
+						pcall(function() d[k] = "" end)
 					end
 				end
+				sv.sa[d] = saved
+				count.sa = count.sa + 1
 			end
-			i = i - 1
-			n = n + 1
-			if n % 300 == 0 then task.wait() end
+		elseif cn == "Terrain" then
+			return
+		elseif d:IsA("BasePart") then
+			if protectedParent(d.Parent) then return end
+			if cn == "MeshPart" and sv.mesh[d] == nil then
+				local id = d.TextureID
+				if id ~= "" then sv.mesh[d] = id d.TextureID = "" count.mesh = count.mesh + 1 end
+			end
+			if sv.part[d] == nil then
+				local mat = d.Material
+				if not KEEP_MAT[mat.Name] and (mat ~= Enum.Material.SmoothPlastic or d.Reflectance > 0 or d.CastShadow) then
+					sv.part[d] = { mat, d.Reflectance, d.CastShadow }
+					d.Material = Enum.Material.SmoothPlastic
+					d.Reflectance = 0
+					d.CastShadow = false
+					count.part = count.part + 1
+				end
+			end
 		end
-		FPS.stats.far, FPS.stats.capped = far, capped
+	end
+
+	-- 光照 / 后处理 / 地形 / 画质：一次性
+	local function envPass()
+		local L = game:GetService("Lighting")
+		local e = sv.env
+		pcall(function() e.shadows = L.GlobalShadows; L.GlobalShadows = false; count.env = count.env + 1 end)
+		pcall(function() for _, c in ipairs(L:GetDescendants()) do postOff(c) end end)
+		pcall(function()
+			local cam = WS.CurrentCamera
+			if cam then for _, c in ipairs(cam:GetChildren()) do postOff(c) end end
+		end)
+		pcall(function()
+			local T = WS.Terrain
+			e.terrain = { T.Decoration, T.WaterWaveSize, T.WaterWaveSpeed, T.WaterReflectance }
+			T.Decoration = false
+			T.WaterWaveSize = 0
+			T.WaterWaveSpeed = 0
+			T.WaterReflectance = 0
+			count.env = count.env + 1
+		end)
+		pcall(function()
+			local r = settings().Rendering
+			e.quality = r.QualityLevel
+			r.QualityLevel = Enum.QualityLevel.Level01
+			count.env = count.env + 1
+		end)
 	end
 
 	function FPS.on(opts)
 		opts = type(opts) == "table" and opts or {}
-		cfg.rateCap = tonumber(opts.rateCap) or cfg.rateCap
-		cfg.farDist = tonumber(opts.farDist) or cfg.farDist
-		if opts.removeTexture ~= nil then cfg.removeTexture = opts.removeTexture end
-		if enabled then return "FPSBOOST 已开启" end
+		if enabled then return end
 		enabled = true
 		token = token + 1
 		local my = token
-		hook = WS.DescendantAdded:Connect(function(d)
+		reset()
+		FPS.stats = count
+		envPass()
+		local L = game:GetService("Lighting")
+		hooks[#hooks + 1] = WS.DescendantAdded:Connect(function(d)
 			if enabled and token == my then task.defer(function() pcall(register, d) end) end
+		end)
+		hooks[#hooks + 1] = L.DescendantAdded:Connect(function(c)
+			if enabled and token == my then pcall(postOff, c) end
 		end)
 		task.spawn(function()
 			local list = WS:GetDescendants()
 			for i = 1, #list do
 				if not enabled or token ~= my then return end
 				pcall(register, list[i])
-				if i % 400 == 0 then task.wait() end
+				if i % 500 == 0 then task.wait() end  -- 分帧：每帧最多处理 500 个，不掉帧
 			end
-			while enabled and token == my and alive() do
-				pcall(tune)
-				task.wait(5)
-			end
+			if opts.onDone and enabled and token == my then pcall(opts.onDone, count) end
 		end)
-		return "FPSBOOST ON"
 	end
 
 	function FPS.off()
-		if not enabled then return "FPSBOOST 已关闭" end
+		if not enabled then return "FPS 优化已关闭" end
 		enabled = false
 		token = token + 1
-		if hook then pcall(function() hook:Disconnect() end); hook = nil end
-		local rt, rf = 0, 0
-		for d, tex in pairs(savedTex) do
-			pcall(function() if d.Parent then d.Texture = tex; rt = rt + 1 end end)
+		for _, h in ipairs(hooks) do pcall(function() h:Disconnect() end) end
+		hooks = {}
+		local n = 0
+		for d, t in pairs(sv.tex) do pcall(function() d.Texture = t n = n + 1 end) end
+		for d, id in pairs(sv.mesh) do pcall(function() d.TextureID = id end) end
+		for d, v in pairs(sv.part) do
+			pcall(function() d.Material = v[1]; d.Reflectance = v[2]; d.CastShadow = v[3]; n = n + 1 end)
 		end
-		for d, st in pairs(savedFx) do
-			pcall(function()
-				if d.Parent then
-					if st.off then d.Enabled = st.enabled end
-					if st.rate then d.Rate = st.rate end
-					rf = rf + 1
-				end
-			end)
+		for d, saved in pairs(sv.sa) do
+			for k, v in pairs(saved) do pcall(function() d[k] = v end) end
 		end
-		savedTex = setmetatable({}, { __mode = "k" })
-		savedFx = setmetatable({}, { __mode = "k" })
-		fxList, fxSet = {}, setmetatable({}, { __mode = "k" })
-		FPS.stats = {}
-		return string.format("FPSBOOST OFF · 恢复纹理%d 特效%d", rt, rf)
+		for d in pairs(sv.fx) do pcall(function() d.Enabled = true; n = n + 1 end) end
+		for d in pairs(sv.post) do pcall(function() d.Enabled = true end) end
+		local e = sv.env
+		pcall(function() if e.shadows ~= nil then game:GetService("Lighting").GlobalShadows = e.shadows end end)
+		pcall(function()
+			if e.terrain then
+				local T = WS.Terrain
+				T.Decoration, T.WaterWaveSize, T.WaterWaveSpeed, T.WaterReflectance = e.terrain[1], e.terrain[2], e.terrain[3], e.terrain[4]
+			end
+		end)
+		pcall(function() if e.quality then settings().Rendering.QualityLevel = e.quality end end)
+		reset()
+		FPS.stats = count
+		return "FPS 优化已关闭，已恢复 " .. n .. " 项"
 	end
 	function FPS.enabled() return enabled end
 	env.__FPSBOOST = FPS
@@ -2516,7 +2645,6 @@ do
 	AFK.poke = poke
 	env.__ANTIAFK = AFK
 end
-AFK.on()
 
 -- ===================== 8. 构建优化后的 Obsidian UI =====================
 local Window = Obsidian:CreateWindow({
@@ -2734,20 +2862,15 @@ local function sellAllFish(immediate)
 		local returnCF = hrp.CFrame
 		local function returnToOrigin()
 			if not hrp or not hrp.Parent then return end
-			local target = returnCF.Position
-			for i=1,600 do
-				if not hrp.Parent then break end
-				local d=(hrp.Position-target).Magnitude
-				if d<=1.2 then break end
-				pcall(function() hrp.CFrame=hrp.CFrame+AVOID.avoidMove(hrp.Position,target,math.min(1.5,d)); hrp.AssemblyLinearVelocity=Vector3.zero end)
-				task.wait(0.02)
-			end
+			glideTo(groundDest(returnCF.Position))
 		end
-		-- 微步靠近到9米（鱼贩12米内才认sell），途中被任务抢占则中止
-		for i=1,300 do
+		-- 平滑靠近到 8 米（鱼贩 12 米内才认 sell），途中被任务抢占则中止
+		do
+			local away = Vector3.new(hrp.Position.X - nh.Position.X, 0, hrp.Position.Z - nh.Position.Z)
+			if away.Magnitude < 0.1 then away = Vector3.new(0, 0, 1) end
+			local destS = groundDest(nh.Position + away.Unit * 8, npc)
+			glideTo(destS, { ignore = npc, abort = function() return state.sellAbort end })
 			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
-			local d=(hrp.Position-nh.Position).Magnitude; if d<=9 then break end
-			pcall(function() hrp.CFrame=hrp.CFrame+AVOID.avoidMove(hrp.Position,nh.Position,math.min(1.5,d-9),npc) end); task.wait(0.02)
 		end
 		task.wait(0.3)
 		pcall(function() firesignal(pp.Triggered,pp) end)
@@ -2756,37 +2879,10 @@ local function sellAllFish(immediate)
 			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
 			task.wait(0.3)
 		end
+		local f=me.PlayerGui.Dialogue and me.PlayerGui.Dialogue:FindFirstChild("Frame")
 		local function clickOpt(name)
-			local dlg = me.PlayerGui and me.PlayerGui:FindFirstChild("Dialogue")
-			local f = dlg and dlg:FindFirstChild("Frame")
-			local a = f and f:FindFirstChild("Actions")
-			if not a then return false end
-			local target = tostring(name or ""):lower()
-			for _, c in ipairs(a:GetDescendants()) do
-				if c:IsA("TextButton") or c:IsA("ImageButton") then
-					local texts = {}
-					local title = c:FindFirstChild("Title")
-					if title then
-						local ok, x = pcall(function() return title.Text end)
-						if ok and x then texts[#texts + 1] = x end
-					end
-					if c:IsA("TextButton") then
-						local ok, x = pcall(function() return c.Text end)
-						if ok and x then texts[#texts + 1] = x end
-					end
-					for _, x in ipairs(texts) do
-						if tostring(x):lower():find(target, 1, true) then
-							pcall(function()
-								if type(firesignal) == "function" then
-									firesignal(c.Activated)
-									pcall(function() firesignal(c.MouseButton1Click) end)
-								end
-							end)
-							return true
-						end
-					end
-				end
-			end
+			local a=f and f:FindFirstChild("Actions"); if not a then return false end
+			for _,c in ipairs(a:GetDescendants()) do if c:IsA("TextButton") then local t=c:FindFirstChild("Title"); if t then local ok,x=pcall(function() return t.Text end); if ok and x and x:lower():find(name:lower()) then pcall(function() firesignal(c.Activated) end); return true end end end end
 			return false
 		end
 		if not clickOpt("Sell All") then notify("未找到 Sell All 选项"); returnToOrigin(); restoreAfterSell(); return end
@@ -2842,29 +2938,36 @@ local ugP = tabUtil:AddLeftGroupbox("性能与挂机")
 ugP:AddToggle("FpsBoost", {
 	Text = "FPS 优化",
 	Default = false,
-	Tooltip = "清世界贴图、远处特效禁用、近处粒子降速；关闭后完整恢复",
+	Tooltip = "清世界/网格贴图、材质改平滑、关阴影与特效后处理、降画质；只处理一次，关闭后恢复",
 	Callback = function(v)
-		if v == true then FPS.on() notify("FPS 优化已开启") else notify(FPS.off()) end
+		if v == true then
+			notify("FPS 优化处理中…")
+			FPS.on({ onDone = function(c)
+				notify(string.format("FPS 优化完成：贴图%d 网格贴图%d 材质%d 特效%d 后处理%d", c.tex, c.mesh, c.part, c.fx, c.post), 5)
+			end })
+		else
+			notify(FPS.off())
+		end
 	end,
 })
 ugP:AddToggle("AntiAfk", {
 	Text = "防掉线",
-	Default = true,
+	Default = false,
 	Callback = function(v)
 		if v == true then AFK.on() else AFK.off() end
 	end,
 })
 ugP:AddToggle("AvoidObstacle", {
-	Text = "绕路避障",
+	Text = "平滑平移(穿墙)",
 	Default = true,
-	Tooltip = "卖鱼/接任务平移、船只导航遇到建筑时沿墙绕行",
+	Tooltip = "卖鱼/接任务靠近NPC时：锚定→升到障碍物上方→平滑飞过→贴地落点；关闭则直线平移",
 	Callback = function(v) AVOID.enabled = (v == true) end,
 })
 
 -- ---------- 自动卖鱼（独立标签页） ----------
 local sellCfg = {
 	enabled = false,        -- 库存达标自动卖出
-	threshold = 60,         -- 库存 ≥ 该值触发卖出
+	threshold = 50,         -- 库存 ≥ 该值触发卖出（上限50）
 	timerEnabled = false,   -- 定时自动卖出
 	intervalMin = 30,       -- 定时间隔（分钟）
 	nextAt = 0,             -- 下次定时卖出时间戳（os.time）
@@ -2885,12 +2988,12 @@ sgLeft:AddSlider("AutoSellThreshold", {
 	Text = "库存阈值（条）",
 	Default = sellCfg.threshold,
 	Min = 1,
-	Max = 500,
+	Max = 50,
 	Rounding = 0,
 	Compact = false,
 	Tooltip = "库存达到该数量时自动卖出；库存为 0 永不触发。",
 	Callback = function(v)
-		sellCfg.threshold = math.max(1, math.floor(tonumber(v) or 60))
+		sellCfg.threshold = math.clamp(math.floor(tonumber(v) or 50), 1, 50)
 	end,
 })
 sgLeft:AddToggle("AutoSellByTimer", {
@@ -2929,6 +3032,7 @@ local function cleanupAll()
 	stopNav(true)
 	AFK.off()
 	FPS.off()
+	AVOID.release()
 	WU_BAR.destroy()
 end
 -- 重复执行 / 手动卸载：连旧窗口一起关掉，避免出现两个界面
@@ -3047,6 +3151,7 @@ env.__FISH_MASTER = {
 	stopQuestRepeat = stopQuestRepeat,
 	travelTo = travelTo,
 	stopNav = stopNav,
+	AVOID = AVOID,  -- 避障开关：__FISH_MASTER.AVOID.enabled = false 可关闭
 	spawnCar = spawnCar,
 	enterCar = enterCar,
 	exitCar = exitCar,
