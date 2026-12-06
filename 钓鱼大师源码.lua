@@ -918,36 +918,126 @@ local function lootVisible()
 	return false
 end
 
+-- 收获点击使用独立触点 ID，绝不复用系统常见的触点 1。
+-- 无论中途是否报错，都会强制抬起触点，避免 Android 把它当成持续按住的镜头手势。
+local COLLECT_TOUCH_ID = 928374
 local function collect()
 	if not lootVisible() then return false end
-	local vp = WS.CurrentCamera and WS.CurrentCamera.ViewportSize
+	local camera = WS.CurrentCamera
+	local vp = camera and camera.ViewportSize
 	local cx = vp and math.floor(vp.X / 2) or 300
 	local cy = vp and math.floor(vp.Y / 2) or 300
+
 	for _ = 1, 3 do
-		pcall(function()
-			VIM:SendTouchEvent(1, true, cx, cy, UIS)
-			task.wait(0.07)
-			VIM:SendTouchEvent(1, false, cx, cy, UIS)
-		end)
-		task.wait(0.14)
 		if not lootVisible() then break end
-	end
-	if lootVisible() then
-		pcall(function()
-			VIM:SendTouchEvent(1, true, cx, cy, game)
-			task.wait(0.08)
-			VIM:SendTouchEvent(1, false, cx, cy, game)
+		local pressed = false
+		local ok = pcall(function()
+			VIM:SendTouchEvent(COLLECT_TOUCH_ID, true, cx, cy, UIS)
+			pressed = true
+			task.wait(0.055)
 		end)
-	end
-	if lootVisible() then
-		pcall(function()
-			VIM:SendMouseButtonEvent(cx, cy, 0, true, UIS, 1)
-			task.wait(0.07)
-			VIM:SendMouseButtonEvent(cx, cy, 0, false, UIS, 1)
-		end)
+		if pressed then
+			pcall(function() VIM:SendTouchEvent(COLLECT_TOUCH_ID, false, cx, cy, UIS) end)
+		end
+		if not ok then
+			-- 释放失败时再用 game 作为输入来源补发一次抬起事件。
+			pcall(function() VIM:SendTouchEvent(COLLECT_TOUCH_ID, false, cx, cy, game) end)
+		end
+		task.wait(0.12)
 	end
 	task.wait(CFG.collectDelay)
 	return true
+end
+
+-- ===================== 自动钓鱼内置 QTE 补丁 =====================
+-- 只在自动钓鱼运行期间工作；缓存 UI 节点，避免每 0.02 秒反复 GetDescendants
+-- 导致长时间挂机后 CPU/帧率持续恶化。
+local qtePatch = { running = false, token = 0, gui = nil, lastRefresh = 0, nodes = {}, actions = {}, prev = {}, cooldown = {} }
+local QTE_DIRS = {
+	{ key = "left",  gui = "Left",  action = "QTE_A" },
+	{ key = "right", gui = "Right", action = "QTE_D" },
+	{ key = "up",    gui = "Up",    action = "QTE_W" },
+	{ key = "down",  gui = "Down",  action = "QTE_S" },
+}
+
+local function refreshQTECache()
+	local pg = me:FindFirstChildOfClass("PlayerGui")
+	local gui = pg and pg:FindFirstChild("ReelCounterGui")
+	if gui == qtePatch.gui and gui and gui.Parent and os.clock() - qtePatch.lastRefresh < 0.75 then return end
+	qtePatch.gui = gui
+	qtePatch.lastRefresh = os.clock()
+	table.clear(qtePatch.nodes)
+	table.clear(qtePatch.actions)
+	table.clear(qtePatch.prev)
+	local inputs = RS:FindFirstChild("Inputs")
+	local ctx = inputs and inputs:FindFirstChild("FishingQTEContext")
+	for _, item in ipairs(QTE_DIRS) do
+		local nodes = {}
+		local element = gui and gui:FindFirstChild(item.gui)
+		if element then
+			for _, child in ipairs(element:GetDescendants()) do
+				if child:IsA("ImageLabel") and (child.Name == "Glow" or child.Name == "Fade" or child.Name == "Success") then
+					table.insert(nodes, child)
+				end
+			end
+		end
+		qtePatch.nodes[item.key] = nodes
+		qtePatch.actions[item.key] = ctx and ctx:FindFirstChild(item.action) or nil
+		qtePatch.prev[item.key] = false
+		qtePatch.cooldown[item.key] = qtePatch.cooldown[item.key] or 0
+	end
+end
+
+local function qteIsLit(nodes)
+	for i = 1, #nodes do
+		local node = nodes[i]
+		if node and node.Parent and node.Visible and node.ImageTransparency < 0.5 then
+			return true
+		end
+	end
+	return false
+end
+
+local function qteFire(dir)
+	local action = qtePatch.actions[dir]
+	local now = os.clock()
+	if not action or now - (qtePatch.cooldown[dir] or 0) < 0.8 then return end
+	qtePatch.cooldown[dir] = now
+	local ok = pcall(function() action:Fire(true) end)
+	if ok then
+		task.delay(0.05, function()
+			if action and action.Parent then pcall(function() action:Fire(false) end) end
+		end)
+	end
+end
+
+local function startQTEPatch()
+	if qtePatch.running then return end
+	qtePatch.running = true
+	qtePatch.token = qtePatch.token + 1
+	local token = qtePatch.token
+	task.spawn(function()
+		while qtePatch.running and token == qtePatch.token and state.active and alive() do
+			pcall(function()
+				refreshQTECache()
+				for _, item in ipairs(QTE_DIRS) do
+					local lit = qteIsLit(qtePatch.nodes[item.key] or {})
+					if lit and not qtePatch.prev[item.key] then qteFire(item.key) end
+					qtePatch.prev[item.key] = lit
+				end
+			end)
+			task.wait(0.06)
+		end
+		if token == qtePatch.token then qtePatch.running = false end
+	end)
+end
+
+local function stopQTEPatch()
+	qtePatch.token = qtePatch.token + 1
+	qtePatch.running = false
+	for _, action in pairs(qtePatch.actions) do
+		if action then pcall(function() action:Fire(false) end) end
+	end
 end
 
 local function fishCount()
@@ -1625,6 +1715,7 @@ local function autoLoop()
 	end
 	state.phase = "待机"
 	state.fishName = "无"
+	if not state.active then stopQTEPatch() end
 end
 
 startAuto = function(silent)
@@ -1638,6 +1729,7 @@ startAuto = function(silent)
 	end
 	state.active = true
 	state.wanted = true
+	startQTEPatch()
 	if state.startTime == 0 then state.startTime = os.clock() end
 	if not silent then
 		state.caught = 0
@@ -1645,13 +1737,28 @@ startAuto = function(silent)
 		state.startTime = os.clock()
 		notify("自动钓鱼已启动")
 	end
-	state.conn = task.spawn(autoLoop)
+	state.conn = task.spawn(function()
+		local ok, err = xpcall(autoLoop, function(e) return tostring(e) end)
+		if not ok then
+			warn("[钓鱼大师] 自动钓鱼主循环异常：", err)
+			state.active = false
+			state.phase = "异常已恢复"
+			state.fishName = "无"
+			stopQTEPatch()
+			pcall(function()
+				local fpSafe = getFP()
+				if fpSafe then fpSafe:Fire(false) end
+			end)
+		end
+		state.conn = nil
+	end)
 end
 
 stopAuto = function(silent)
 	if not silent then state.wanted = false end -- 手动停止：任务守护不得再自动开钓
 	if not state.active and not state.conn then return end
 	state.active = false
+	stopQTEPatch()
 	state.phase = "待机"
 	state.fishName = "无"
 	local fp = getFP()
@@ -2431,6 +2538,7 @@ setAntiAfk(true)
 
 local function cleanupAll()
 	stopAuto(true)
+	stopQTEPatch()
 	stopQuestRepeat(true)
 	stopNav(true)
 	setAntiAfk(false)
