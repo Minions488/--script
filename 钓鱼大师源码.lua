@@ -1087,6 +1087,78 @@ local function fishCount(force)
 	return n
 end
 
+-- ===================== 4b. 绕路避障（Raycast 探建筑，沿墙切线绕行） =====================
+-- 供卖鱼/接任务的平移与车辆导航使用。getgenv().__AVOID.enabled=false 可关闭（直走）。
+local AVOID = { enabled = true, probe = 9, side = 0, sideT = 0 }
+local avoidParamsObj
+local function avoidParams(extra)
+	if not avoidParamsObj then
+		avoidParamsObj = RaycastParams.new()
+		avoidParamsObj.FilterType = Enum.RaycastFilterType.Exclude
+	end
+	local ex = {}
+	if me.Character then ex[#ex + 1] = me.Character end
+	local cars = WS:FindFirstChild("Cars")
+	local c = cars and cars:FindFirstChild(tostring(me.UserId))
+	if c then ex[#ex + 1] = c end
+	if extra then ex[#ex + 1] = extra end
+	avoidParamsObj.FilterDescendantsInstances = ex
+	return avoidParamsObj
+end
+-- 有效障碍：可碰撞，且不是脚下/斜坡一类的“地面”（法线朝上）
+local function solidHit(hit)
+	if not (hit and hit.Instance and hit.Instance.CanCollide) then return false end
+	return math.abs(hit.Normal.Y) < 0.7
+end
+-- 返回本步位移向量；target 附近 4 格内的命中视为目标本体（不绕），ignore 为要忽略的目标模型
+function AVOID.avoidMove(cur, target, step, ignore)
+	local toT = target - cur
+	local dist = toT.Magnitude
+	if dist < 0.01 then return Vector3.zero end
+	local dir = toT.Unit
+	local straight = dir * math.min(step, dist)
+	if not AVOID.enabled then return straight end
+	local ok, hit = pcall(function() return WS:Raycast(cur, dir * math.min(AVOID.probe, dist), avoidParams(ignore)) end)
+	if not (ok and solidHit(hit)) or (hit.Position - target).Magnitude < 4 then
+		AVOID.sideT = 0
+		return straight
+	end
+	local n = Vector3.new(hit.Normal.X, 0, hit.Normal.Z)
+	if n.Magnitude < 0.01 then n = Vector3.new(-dir.Z, 0, dir.X) end
+	n = n.Unit
+	-- 原生切线固定为 n 的同一旋转方向；绕行“手感”(side) 锁定 1.5s，防止左右横跳
+	local tangent = Vector3.new(-n.Z, 0, n.X)
+	if AVOID.sideT == 0 or os.clock() - AVOID.sideT > 1.5 then
+		AVOID.side = (tangent:Dot(dir) >= 0) and 1 or -1
+		AVOID.sideT = os.clock()
+	end
+	local moveDir = (tangent * AVOID.side + dir * 0.25 + n * 0.15)
+	if moveDir.Magnitude < 0.01 then return straight end
+	return moveDir.Unit * math.min(step, dist)
+end
+-- 车辆前方探测：命中建筑返回绕行朝向角(yaw)，否则 nil
+function AVOID.carDetourYaw(pos, lookVec, toTarget, ignore)
+	if not AVOID.enabled then return nil end
+	local d = Vector3.new(lookVec.X, 0, lookVec.Z)
+	if d.Magnitude < 0.01 then return nil end
+	local hit = WS:Raycast(pos, d.Unit * 18, avoidParams(ignore))
+	if not solidHit(hit) then return nil end
+	local n = Vector3.new(hit.Normal.X, 0, hit.Normal.Z)
+	if n.Magnitude < 0.01 then n = Vector3.new(-d.X, 0, -d.Z) end
+	n = n.Unit
+	local tangent = Vector3.new(-n.Z, 0, n.X)
+	local tt = Vector3.new(toTarget.X, 0, toTarget.Z)
+	if tt.Magnitude > 0.01 then
+		tt = tt.Unit
+		if tangent:Dot(tt) < 0 then tangent = -tangent end
+	end
+	local around = tangent + n * 0.3 + tt * 0.2
+	if around.Magnitude < 0.01 then return nil end
+	around = around.Unit
+	return math.atan2(around.X, -around.Z)
+end
+env.__AVOID = AVOID
+
 -- ===================== 5. 自动重复任务系统 =====================
 local quest = { listening = false, workerAlive = false, conns = {}, token = 0, busy = false, lastComplete = 0, seen = setmetatable({}, { __mode = "k" }) }
 
@@ -1303,7 +1375,7 @@ local function approachNPC(npc, maxDist)
 		local dir = (nh.Position - hrp.Position)
 		if dir.Magnitude > 0.05 then
 			pcall(function()
-				hrp.CFrame = hrp.CFrame + dir.Unit * math.min(2.2, d - maxDist + 0.5)
+				hrp.CFrame = hrp.CFrame + AVOID.avoidMove(hrp.Position, nh.Position, math.min(2.2, d - maxDist + 0.5), npc)
 				hrp.AssemblyLinearVelocity = Vector3.zero
 			end)
 		end
@@ -2126,6 +2198,7 @@ local function travelTo(id)
 	local lastDist = horizDist(main.Position, is.pos)
 	nav.dist = lastDist
 	local stallT, offSeatT, stallSampleAcc = 0, 0, 0
+	local detourT, detourYaw, detourUntil = 0, nil, 0
 	local reentering = false
 
 	local function finishNav(reason)
@@ -2187,6 +2260,20 @@ local function travelTo(id)
 		end
 
 		local wantYaw = math.atan2(dx, -dz)
+		-- 绕路避障：前方 18m 有建筑就转向沿墙绕，绕行朝向保持 1.2s 再重新探测；离终点 200m 内不绕
+		if dist > 200 and AVOID.enabled then
+			if os.clock() < detourUntil and detourYaw then
+				wantYaw = detourYaw
+			else
+				detourT = detourT + stepDt
+				if detourT >= 0.15 then
+					detourT = 0
+					local okd, yaw = pcall(AVOID.carDetourYaw, p + Vector3.new(0, 2, 0), main.CFrame.LookVector, Vector3.new(dx, 0, dz), car)
+					detourYaw = okd and yaw or nil
+					if detourYaw then detourUntil = os.clock() + 1.2; wantYaw = detourYaw end
+				end
+			end
+		end
 		local diff = angDiff(wantYaw, yawOf(main))
 		local ad = math.abs(diff)
 		if ad > math.rad(CAR_CFG.turnGate) then
@@ -2244,6 +2331,192 @@ stopNav = function(silent)
 	releaseKeys()
 	if not silent then notify("已停车") end
 end
+
+-- ===================== 8b. FPS 优化 / 防掉线 =====================
+-- FPS Boost：只改运行时实例，可完整恢复。一次性分片扫描 Workspace + DescendantAdded 增量处理，
+-- 之后只对“特效缓存列表”每 5s 按距离重调，不再每 4s 整个 game:GetDescendants() 扫两遍。
+local FPS = {}
+do
+	local enabled, token, hook = false, 0, nil
+	local cfg = { rateCap = 25, farDist = 200, removeTexture = true }
+	local savedTex = setmetatable({}, { __mode = "k" })
+	local savedFx = setmetatable({}, { __mode = "k" })
+	local fxList, fxSet = {}, setmetatable({}, { __mode = "k" })
+	FPS.stats = {}
+
+	local function inCharacter(d)
+		local m = d.Parent
+		while m and m ~= WS do
+			if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then return true end
+			m = m.Parent
+		end
+		return false
+	end
+	local function register(d)
+		if d:IsA("Decal") or d:IsA("Texture") then
+			if cfg.removeTexture and d.Name ~= "face" and savedTex[d] == nil and not inCharacter(d) then
+				local ok, tex = pcall(function() return d.Texture end)
+				if ok and tex and tex ~= "" then
+					savedTex[d] = tex
+					pcall(function() d.Texture = "" end)
+					FPS.stats.tex = (FPS.stats.tex or 0) + 1
+				end
+			end
+		elseif d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") then
+			if not fxSet[d] then
+				fxSet[d] = true
+				fxList[#fxList + 1] = d
+			end
+		end
+	end
+	local function fxPos(d)
+		local p = d.Parent
+		if not p then return nil end
+		if p:IsA("Attachment") then return p.WorldPosition end
+		if p:IsA("BasePart") then return p.Position end
+		local bp = d:FindFirstAncestorWhichIsA("BasePart")
+		return bp and bp.Position or nil
+	end
+	local function tune()
+		local hrp = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+		local pos = hrp.Position
+		local far, capped = 0, 0
+		local i = #fxList
+		local n = 0
+		while i >= 1 do
+			local d = fxList[i]
+			if not d.Parent then
+				fxList[i] = fxList[#fxList]
+				fxList[#fxList] = nil
+			else
+				local fp = fxPos(d)
+				if fp then
+					local st = savedFx[d]
+					if (fp - pos).Magnitude > cfg.farDist then
+						local ok, en = pcall(function() return d.Enabled end)
+						if ok and en then
+							st = st or {}
+							st.off, st.enabled = true, true
+							savedFx[d] = st
+							pcall(function() d.Enabled = false end)
+						end
+						if st and st.off then far = far + 1 end
+					else
+						if st and st.off then  -- 玩家走近了：恢复被我们关掉的特效
+							pcall(function() d.Enabled = st.enabled end)
+							st.off = nil
+						end
+						if d:IsA("ParticleEmitter") then
+							local ok, rate = pcall(function() return d.Rate end)
+							if ok and rate and rate > cfg.rateCap then
+								st = st or {}
+								st.rate = st.rate or rate
+								savedFx[d] = st
+								pcall(function() d.Rate = cfg.rateCap end)
+								capped = capped + 1
+							end
+						end
+					end
+				end
+			end
+			i = i - 1
+			n = n + 1
+			if n % 300 == 0 then task.wait() end
+		end
+		FPS.stats.far, FPS.stats.capped = far, capped
+	end
+
+	function FPS.on(opts)
+		opts = type(opts) == "table" and opts or {}
+		cfg.rateCap = tonumber(opts.rateCap) or cfg.rateCap
+		cfg.farDist = tonumber(opts.farDist) or cfg.farDist
+		if opts.removeTexture ~= nil then cfg.removeTexture = opts.removeTexture end
+		if enabled then return "FPSBOOST 已开启" end
+		enabled = true
+		token = token + 1
+		local my = token
+		hook = WS.DescendantAdded:Connect(function(d)
+			if enabled and token == my then task.defer(function() pcall(register, d) end) end
+		end)
+		task.spawn(function()
+			local list = WS:GetDescendants()
+			for i = 1, #list do
+				if not enabled or token ~= my then return end
+				pcall(register, list[i])
+				if i % 400 == 0 then task.wait() end
+			end
+			while enabled and token == my and alive() do
+				pcall(tune)
+				task.wait(5)
+			end
+		end)
+		return "FPSBOOST ON"
+	end
+
+	function FPS.off()
+		if not enabled then return "FPSBOOST 已关闭" end
+		enabled = false
+		token = token + 1
+		if hook then pcall(function() hook:Disconnect() end); hook = nil end
+		local rt, rf = 0, 0
+		for d, tex in pairs(savedTex) do
+			pcall(function() if d.Parent then d.Texture = tex; rt = rt + 1 end end)
+		end
+		for d, st in pairs(savedFx) do
+			pcall(function()
+				if d.Parent then
+					if st.off then d.Enabled = st.enabled end
+					if st.rate then d.Rate = st.rate end
+					rf = rf + 1
+				end
+			end)
+		end
+		savedTex = setmetatable({}, { __mode = "k" })
+		savedFx = setmetatable({}, { __mode = "k" })
+		fxList, fxSet = {}, setmetatable({}, { __mode = "k" })
+		FPS.stats = {}
+		return string.format("FPSBOOST OFF · 恢复纹理%d 特效%d", rt, rf)
+	end
+	function FPS.enabled() return enabled end
+	env.__FPSBOOST = FPS
+end
+
+-- 防掉线：Idled 即时响应 + 低频兜底模拟输入（默认每 4 分钟；原 25s 太频繁，会干扰手机端触摸/视角）
+local AFK = {}
+do
+	local enabled, conn, token, interval = false, nil, 0, 240
+	local function poke()
+		pcall(function()
+			local VU = game:GetService("VirtualUser")
+			VU:CaptureController()
+			VU:ClickButton2(Vector2.new())
+		end)
+	end
+	function AFK.on(sec)
+		interval = math.max(30, tonumber(sec) or interval)
+		if enabled then return end
+		enabled = true
+		token = token + 1
+		local my = token
+		conn = me.Idled:Connect(function() if enabled then poke() end end)
+		task.spawn(function()
+			while enabled and token == my and alive() do
+				task.wait(interval)
+				if enabled and token == my then poke() end
+			end
+		end)
+	end
+	function AFK.off()
+		enabled = false
+		token = token + 1
+		if conn then pcall(function() conn:Disconnect() end); conn = nil end
+	end
+	function AFK.enabled() return enabled end
+	AFK.poke = poke
+	env.__ANTIAFK = AFK
+end
+AFK.on()
 
 -- ===================== 8. 构建优化后的 Obsidian UI =====================
 local Window = Obsidian:CreateWindow({
@@ -2466,8 +2739,7 @@ local function sellAllFish(immediate)
 				if not hrp.Parent then break end
 				local d=(hrp.Position-target).Magnitude
 				if d<=1.2 then break end
-				local dir=(target-hrp.Position).Unit
-				pcall(function() hrp.CFrame=hrp.CFrame+dir*math.min(1.5,d); hrp.AssemblyLinearVelocity=Vector3.zero end)
+				pcall(function() hrp.CFrame=hrp.CFrame+AVOID.avoidMove(hrp.Position,target,math.min(1.5,d)); hrp.AssemblyLinearVelocity=Vector3.zero end)
 				task.wait(0.02)
 			end
 		end
@@ -2475,7 +2747,7 @@ local function sellAllFish(immediate)
 		for i=1,300 do
 			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
 			local d=(hrp.Position-nh.Position).Magnitude; if d<=9 then break end
-			local dir=(nh.Position-hrp.Position).Unit; pcall(function() hrp.CFrame=hrp.CFrame+dir*math.min(1.5,d-9) end); task.wait(0.02)
+			pcall(function() hrp.CFrame=hrp.CFrame+AVOID.avoidMove(hrp.Position,nh.Position,math.min(1.5,d-9),npc) end); task.wait(0.02)
 		end
 		task.wait(0.3)
 		pcall(function() firesignal(pp.Triggered,pp) end)
@@ -2566,6 +2838,28 @@ ugM:AddButton({ Text = "Dragon Chest 龙箱", Func = function()
 	remoteOpen("CrateGachaController", "Open")
 end })
 ugM:AddLabel("以上均为远程打开界面，无需靠近NPC。打开后在游戏界面里点 X1/X10 抽卡并确认支付。")
+local ugP = tabUtil:AddLeftGroupbox("性能与挂机")
+ugP:AddToggle("FpsBoost", {
+	Text = "FPS 优化",
+	Default = false,
+	Tooltip = "清世界贴图、远处特效禁用、近处粒子降速；关闭后完整恢复",
+	Callback = function(v)
+		if v == true then FPS.on() notify("FPS 优化已开启") else notify(FPS.off()) end
+	end,
+})
+ugP:AddToggle("AntiAfk", {
+	Text = "防掉线",
+	Default = true,
+	Callback = function(v)
+		if v == true then AFK.on() else AFK.off() end
+	end,
+})
+ugP:AddToggle("AvoidObstacle", {
+	Text = "绕路避障",
+	Default = true,
+	Tooltip = "卖鱼/接任务平移、船只导航遇到建筑时沿墙绕行",
+	Callback = function(v) AVOID.enabled = (v == true) end,
+})
 
 -- ---------- 自动卖鱼（独立标签页） ----------
 local sellCfg = {
@@ -2626,22 +2920,6 @@ sgLeft:AddButton({ Text = "立即卖出（马上卖/强退当前轮）", Func = 
 local sellStatusLbl = addWrapLabel(sgRight, "库存：0 条")
 addWrapLabel(sgRight, "库存为 0 时不触发卖出；自动卖出会等这一轮钓完再停，卖完平移回原位再恢复。")
 
--- 防掉线：20 分钟无操作时模拟一次点击（挂机钓鱼必备）
-local AFK_CONN
-local function setAntiAfk(on)
-	if AFK_CONN then pcall(function() AFK_CONN:Disconnect() end); AFK_CONN = nil end
-	if on then
-		AFK_CONN = me.Idled:Connect(function()
-			pcall(function()
-				local VU = game:GetService("VirtualUser")
-				VU:CaptureController()
-				VU:ClickButton2(Vector2.new())
-			end)
-		end)
-	end
-end
-setAntiAfk(true)
-
 local function cleanupAll()
 	stopAuto(true)
 	stopSkillWorker()
@@ -2649,7 +2927,8 @@ local function cleanupAll()
 	pcall(releaseInputs)
 	stopQuestRepeat(true)
 	stopNav(true)
-	setAntiAfk(false)
+	AFK.off()
+	FPS.off()
 	WU_BAR.destroy()
 end
 -- 重复执行 / 手动卸载：连旧窗口一起关掉，避免出现两个界面
