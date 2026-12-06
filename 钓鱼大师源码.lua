@@ -645,6 +645,7 @@ local CFG = {
 	reelBurstDuration = 0.6,
 	reelBurstInterval = 0.04,
 	autoRepeatQuest = true,
+	autoQTE = true,          -- 收线小游戏方向键自动应答
 	questDifficulty = "Easy",
 }
 
@@ -667,17 +668,24 @@ local state = {
 	selling = false,
 	busyJob = nil,   -- 统一作业互斥锁："quest" / "sell" / nil；优先级 任务 > 卖鱼
 	stopWhenRoundDone = false,  -- 请求钓完当前这一轮后停止（卖鱼/接任务让位用，不打断当前轮）
+	runId = 0,       -- 主循环代号：旧循环据此自行退出，不再硬 cancel
+	loops = 0,       -- 正在运行的主循环线程数（保证同一时刻最多 1 个）
+	starting = false,
+	startCancel = false,
 }
 
 -- 前置声明，消除全局表回溯依赖
 local startAuto, stopAuto, startQuestRepeat, stopQuestRepeat, stopNav, nav
 local detectCurrentIsland
+local startQteWorker, stopQteWorker
 local skillToggle, startSkillWorker, stopSkillWorker  -- 前置声明：技能开关独立于钓鱼启停
 local waitFishingRoundDone  -- 前置声明：等钓完这一轮再停（questJob 会用到，定义在其后）
 
 -- ===================== 4. 钓鱼核心逻辑 =====================
 local cachedSlots = {}
+local slotMiss = {}
 local function getSkillSlot(n)
+	if slotMiss[n] and os.clock() < slotMiss[n] then return nil end
 	local cached = cachedSlots[n]
 	if cached and cached.Parent then
 		-- 若移动端槽位有 Locked，仍需检查是否解锁/锁定
@@ -713,7 +721,9 @@ local function getSkillSlot(n)
 		end
 		return nil
 	end)
-	return ok and btn or nil
+	if ok and btn then return btn end
+	slotMiss[n] = os.clock() + 3  -- 找不到/未解锁：3 秒内不再重扫界面
+	return nil
 end
 
 local function pressSkill()
@@ -730,44 +740,18 @@ local function pressSkill()
 	return fired
 end
 
--- 技能独立 worker：仅由「自动使用技能」开关控制，不再依赖自动钓鱼主循环。
--- 这样即使自动钓鱼关闭，重新打开技能开关也能立即生效。
-local skillWorker = { token = 0, running = false }
-startSkillWorker = function()
-	if skillWorker.running then return end
-	skillWorker.running = true
-	local token = skillWorker.token
-	task.spawn(function()
-		while skillWorker.running and token == skillWorker.token and alive() do
-			local busy = state.selling or state.busyJob ~= nil or (quest and quest.busy)
-			local dlg = false
-			pcall(function()
-				local f = me.PlayerGui and me.PlayerGui:FindFirstChild("Dialogue")
-				local fr = f and f:FindFirstChild("Frame")
-				dlg = fr and fr.Visible or false
-			end)
-			-- 接任务/卖鱼/对话打开时不按技能，避免抢输入
-			if state.skillEnabled and not busy and not dlg then
-				pressSkill()
-			end
-			task.wait(math.max(0.05, CFG.skillInterval))
-		end
-		skillWorker.running = false
-	end)
-end
-stopSkillWorker = function()
-	skillWorker.token = skillWorker.token + 1
-	skillWorker.running = false
-end
-
+local _fcMod
 local function getFC()
+	if _fcMod then return _fcMod end
 	local ok, fc = pcall(function() return require(RS.Controllers.FishingController) end)
-	return (ok and type(fc) == "table") and fc or nil
+	if ok and type(fc) == "table" then _fcMod = fc return fc end
+	return nil
 end
 
 -- 退出当前钓鱼会话：直接 Fire FishGiveUp 包（实测 Reeling -> Escaped），
 -- 避免卖鱼/接任务时角色仍卡在钓鱼态导致对话/靠近被拦截。
 local _fishPackets
+local _fpScanAt = -99
 local function giveUpFishing()
 	local ok, before = pcall(function()
 		local fc = getFC()
@@ -777,7 +761,8 @@ local function giveUpFishing()
 	-- Idle/Idling/Escaped 视为已空闲，无需 give up
 	if before == "Idling" or before == "Idle" or before == "Escaped" then return true end
 	local fired = pcall(function()
-		if not _fishPackets then
+		if not _fishPackets and os.clock() - _fpScanAt > 10 then
+			_fpScanAt = os.clock()  -- 找不到时 10 秒内不再扫描整个 ReplicatedStorage
 			for _, d in ipairs(RS:GetDescendants()) do
 				if d.Name == "FishingPackets" and d:IsA("ModuleScript") then
 					_fishPackets = require(d); break
@@ -790,9 +775,12 @@ local function giveUpFishing()
 	return fired
 end
 
+local _fpInst
 local function getFP()
+	if _fpInst and _fpInst.Parent then return _fpInst end
 	local ok, fp = pcall(function() return RS.Inputs.FishingContext.FishingPrimary end)
-	return ok and fp or nil
+	_fpInst = ok and fp or nil
+	return _fpInst
 end
 
 local function getReelButton()
@@ -815,6 +803,114 @@ end
 
 local function getState()
 	return fcall(getFC(), "GetState") or "?"
+end
+
+-- 技能独立 worker：仅由「自动使用技能」开关控制，不依赖自动钓鱼主循环。
+-- 只在收线阶段（FirstPull/Reeling）按技能；其余时间 0.5s 轻量待命，不再全程狂点。
+local skillWorker = { token = 0, running = false }
+startSkillWorker = function()
+	if skillWorker.running then return end
+	skillWorker.running = true
+	local token = skillWorker.token
+	task.spawn(function()
+		while skillWorker.running and token == skillWorker.token and alive() do
+			local wait_ = 0.5
+			local ok = pcall(function()
+				if not state.skillEnabled then return end
+				if state.selling or state.busyJob ~= nil or (quest and quest.busy) then return end
+				local pg = me.PlayerGui
+				local d = pg and pg:FindFirstChild("Dialogue")
+				local fr = d and d:FindFirstChild("Frame")
+				if fr and fr.Visible then return end
+				local st = getState()
+				if st == "Reeling" or st == "FirstPull" then
+					pressSkill()
+					wait_ = math.max(0.1, CFG.skillInterval)
+				end
+			end)
+			task.wait(ok and wait_ or 1)
+		end
+		if token == skillWorker.token then skillWorker.running = false end
+	end)
+end
+stopSkillWorker = function()
+	skillWorker.token = skillWorker.token + 1
+	skillWorker.running = false
+end
+
+-- QTE 自动应答：收线时 ReelCounterGui 的 Left/Right/Up(/Down) 提示亮起（透明度高->低的上升沿）→ 触发对应方向键。
+-- 仅在 FirstPull/Reeling 阶段轮询（0.04s），其余时间 0.5s 待命；提示元素缓存，不再每帧遍历。
+local QTE_MAP = { left = { "Left", "QTE_A" }, right = { "Right", "QTE_D" }, up = { "Up", "QTE_W" }, down = { "Down", "QTE_S" } }
+local qte = { token = 0, running = false, count = 0, cd = {}, prev = {}, acts = {}, glows = {}, glowAt = {} }
+local function qteAct(dir)
+	local a = qte.acts[dir]
+	if a and a.Parent then return a end
+	local ok, v = pcall(function() return RS.Inputs.FishingQTEContext:FindFirstChild(QTE_MAP[dir][2]) end)
+	a = ok and v or nil
+	qte.acts[dir] = a
+	return a
+end
+local function qteLit(dir, g)
+	local e = g:FindFirstChild(QTE_MAP[dir][1])
+	if not e then return false end
+	local list = qte.glows[dir]
+	local now = os.clock()
+	if not list or list.e ~= e or now - (qte.glowAt[dir] or 0) > 1.5 then
+		list = { e = e }
+		for _, c in ipairs(e:GetDescendants()) do
+			if c:IsA("ImageLabel") and (c.Name == "Glow" or c.Name == "Fade" or c.Name == "Success") then list[#list + 1] = c end
+		end
+		qte.glows[dir], qte.glowAt[dir] = list, now
+	end
+	for i = 1, #list do
+		local c = list[i]
+		if c.Parent and c.Visible and c.ImageTransparency < 0.5 then return true end
+	end
+	return false
+end
+local function qteFire(dir, token)
+	local a = qteAct(dir)
+	if not a then return end
+	local t = os.clock()
+	if t - (qte.cd[dir] or 0) < 0.8 then return end
+	qte.cd[dir] = t
+	pcall(function() a:Fire(true) end)
+	task.wait(0.05)
+	pcall(function() a:Fire(false) end)  -- 无论是否被停掉，都补发松开
+	qte.count = qte.count + 1
+end
+startQteWorker = function()
+	if qte.running then return end
+	qte.running = true
+	local token = qte.token
+	task.spawn(function()
+		while qte.running and token == qte.token and alive() do
+			local wait_ = 0.5
+			pcall(function()
+				if not CFG.autoQTE then return end
+				local st = getState()
+				if st ~= "Reeling" and st ~= "FirstPull" then
+					qte.prev = {}
+					return
+				end
+				wait_ = 0.04
+				local pg = me.PlayerGui
+				local g = pg and pg:FindFirstChild("ReelCounterGui")
+				if not g then return end
+				for dir in pairs(QTE_MAP) do
+					local lit = qteLit(dir, g)
+					if lit and not qte.prev[dir] then qteFire(dir, token) end
+					qte.prev[dir] = lit
+				end
+			end)
+			task.wait(wait_)
+		end
+		if token == qte.token then qte.running = false end
+	end)
+end
+stopQteWorker = function()
+	qte.token = qte.token + 1
+	qte.running = false
 end
 
 local function isAliveChar()
@@ -903,151 +999,91 @@ local function fishNameReal()
 	return nil
 end
 
+local lootLbl, lootScanAt = nil, -99
 local function lootVisible()
-	local loot = me.PlayerGui and me.PlayerGui:FindFirstChild("Loot")
+	local pg = me.PlayerGui
+	local loot = pg and pg:FindFirstChild("Loot")
 	local fishing = loot and loot:FindFirstChild("Fishing")
 	if not fishing then return false end
 	local okf, fvis = pcall(function() return fishing.Visible end)
 	if not okf or not fvis then return false end
+	-- 命中缓存：不再每次遍历整个 Loot 界面
+	if lootLbl and lootLbl.Parent and lootLbl:IsDescendantOf(fishing) then
+		local ok, vis = pcall(function() return lootLbl.Visible and tostring(lootLbl.Text):find("Fish Caught") ~= nil end)
+		if ok and vis then return true end
+	end
+	if os.clock() - lootScanAt < 0.4 then return false end
+	lootScanAt = os.clock()
 	for _, d in ipairs(fishing:GetDescendants()) do
 		if d:IsA("TextLabel") and tostring(d.Text):find("Fish Caught") then
 			local ok, vis = pcall(function() return d.Visible end)
-			if ok and vis then return true end
+			if ok and vis then lootLbl = d return true end
 		end
 	end
 	return false
 end
 
--- 收获点击使用独立触点 ID，绝不复用系统常见的触点 1。
--- 无论中途是否报错，都会强制抬起触点，避免 Android 把它当成持续按住的镜头手势。
-local COLLECT_TOUCH_ID = 928374
+local tapDown  -- 当前按下未抬起的合成输入：{kind,x,y}；被中断时由 releaseInputs 补抬起
+local function tap(kind, x, y, hold)
+	tapDown = { kind = kind, x = x, y = y }
+	pcall(function()
+		if kind == "touchU" then VIM:SendTouchEvent(1, true, x, y, UIS)
+		elseif kind == "touchG" then VIM:SendTouchEvent(1, true, x, y, game)
+		else VIM:SendMouseButtonEvent(x, y, 0, true, UIS, 1) end
+	end)
+	task.wait(hold)
+	pcall(function()
+		if kind == "touchU" then VIM:SendTouchEvent(1, false, x, y, UIS)
+		elseif kind == "touchG" then VIM:SendTouchEvent(1, false, x, y, game)
+		else VIM:SendMouseButtonEvent(x, y, 0, false, UIS, 1) end
+	end)
+	tapDown = nil
+end
+
+-- 释放所有可能残留的合成输入（触摸/鼠标/抛竿键），防止手机端视角被锁
+local function releaseInputs()
+	local t = tapDown
+	tapDown = nil
+	if t then
+		pcall(function()
+			if t.kind == "touchU" then VIM:SendTouchEvent(1, false, t.x, t.y, UIS)
+			elseif t.kind == "touchG" then VIM:SendTouchEvent(1, false, t.x, t.y, game)
+			else VIM:SendMouseButtonEvent(t.x, t.y, 0, false, UIS, 1) end
+		end)
+	end
+	local fp = getFP()
+	pcall(function() if fp then fp:Fire(false) end end)
+end
+
 local function collect()
 	if not lootVisible() then return false end
-	local camera = WS.CurrentCamera
-	local vp = camera and camera.ViewportSize
+	local vp = WS.CurrentCamera and WS.CurrentCamera.ViewportSize
 	local cx = vp and math.floor(vp.X / 2) or 300
 	local cy = vp and math.floor(vp.Y / 2) or 300
-
 	for _ = 1, 3 do
+		tap("touchU", cx, cy, 0.07)
+		task.wait(0.14)
 		if not lootVisible() then break end
-		local pressed = false
-		local ok = pcall(function()
-			VIM:SendTouchEvent(COLLECT_TOUCH_ID, true, cx, cy, UIS)
-			pressed = true
-			task.wait(0.055)
-		end)
-		if pressed then
-			pcall(function() VIM:SendTouchEvent(COLLECT_TOUCH_ID, false, cx, cy, UIS) end)
-		end
-		if not ok then
-			-- 释放失败时再用 game 作为输入来源补发一次抬起事件。
-			pcall(function() VIM:SendTouchEvent(COLLECT_TOUCH_ID, false, cx, cy, game) end)
-		end
-		task.wait(0.12)
 	end
+	if lootVisible() then tap("touchG", cx, cy, 0.08) end
+	if lootVisible() then tap("mouse", cx, cy, 0.07) end
 	task.wait(CFG.collectDelay)
 	return true
 end
 
--- ===================== 自动钓鱼内置 QTE 补丁 =====================
--- 只在自动钓鱼运行期间工作；缓存 UI 节点，避免每 0.02 秒反复 GetDescendants
--- 导致长时间挂机后 CPU/帧率持续恶化。
-local qtePatch = { running = false, token = 0, gui = nil, lastRefresh = 0, nodes = {}, actions = {}, prev = {}, cooldown = {} }
-local QTE_DIRS = {
-	{ key = "left",  gui = "Left",  action = "QTE_A" },
-	{ key = "right", gui = "Right", action = "QTE_D" },
-	{ key = "up",    gui = "Up",    action = "QTE_W" },
-	{ key = "down",  gui = "Down",  action = "QTE_S" },
-}
-
-local function refreshQTECache()
-	local pg = me:FindFirstChildOfClass("PlayerGui")
-	local gui = pg and pg:FindFirstChild("ReelCounterGui")
-	if gui == qtePatch.gui and gui and gui.Parent and os.clock() - qtePatch.lastRefresh < 0.75 then return end
-	qtePatch.gui = gui
-	qtePatch.lastRefresh = os.clock()
-	table.clear(qtePatch.nodes)
-	table.clear(qtePatch.actions)
-	table.clear(qtePatch.prev)
-	local inputs = RS:FindFirstChild("Inputs")
-	local ctx = inputs and inputs:FindFirstChild("FishingQTEContext")
-	for _, item in ipairs(QTE_DIRS) do
-		local nodes = {}
-		local element = gui and gui:FindFirstChild(item.gui)
-		if element then
-			for _, child in ipairs(element:GetDescendants()) do
-				if child:IsA("ImageLabel") and (child.Name == "Glow" or child.Name == "Fade" or child.Name == "Success") then
-					table.insert(nodes, child)
-				end
-			end
-		end
-		qtePatch.nodes[item.key] = nodes
-		qtePatch.actions[item.key] = ctx and ctx:FindFirstChild(item.action) or nil
-		qtePatch.prev[item.key] = false
-		qtePatch.cooldown[item.key] = qtePatch.cooldown[item.key] or 0
-	end
-end
-
-local function qteIsLit(nodes)
-	for i = 1, #nodes do
-		local node = nodes[i]
-		if node and node.Parent and node.Visible and node.ImageTransparency < 0.5 then
-			return true
-		end
-	end
-	return false
-end
-
-local function qteFire(dir)
-	local action = qtePatch.actions[dir]
+-- 背包鱼数量：无闭包遍历 + 1s 缓存；关键点用 fishCount(true) 强制重算
+local fcCache = { n = 0, t = -99 }
+local function fishCount(force)
 	local now = os.clock()
-	if not action or now - (qtePatch.cooldown[dir] or 0) < 0.8 then return end
-	qtePatch.cooldown[dir] = now
-	local ok = pcall(function() action:Fire(true) end)
-	if ok then
-		task.delay(0.05, function()
-			if action and action.Parent then pcall(function() action:Fire(false) end) end
-		end)
-	end
-end
-
-local function startQTEPatch()
-	if qtePatch.running then return end
-	qtePatch.running = true
-	qtePatch.token = qtePatch.token + 1
-	local token = qtePatch.token
-	task.spawn(function()
-		while qtePatch.running and token == qtePatch.token and state.active and alive() do
-			pcall(function()
-				refreshQTECache()
-				for _, item in ipairs(QTE_DIRS) do
-					local lit = qteIsLit(qtePatch.nodes[item.key] or {})
-					if lit and not qtePatch.prev[item.key] then qteFire(item.key) end
-					qtePatch.prev[item.key] = lit
-				end
-			end)
-			task.wait(0.06)
-		end
-		if token == qtePatch.token then qtePatch.running = false end
-	end)
-end
-
-local function stopQTEPatch()
-	qtePatch.token = qtePatch.token + 1
-	qtePatch.running = false
-	for _, action in pairs(qtePatch.actions) do
-		if action then pcall(function() action:Fire(false) end) end
-	end
-end
-
-local function fishCount()
+	if not force and now - fcCache.t < 1 then return fcCache.n end
 	local bp = me:FindFirstChild("Backpack")
-	if not bp then return 0 end
 	local n = 0
-	for _, t in ipairs(bp:GetChildren()) do
-		local ok, v = pcall(function() return t:GetAttribute("uid") end)
-		if ok and v then n = n + 1 end
+	if bp then
+		for _, t in ipairs(bp:GetChildren()) do
+			if t:GetAttribute("uid") then n = n + 1 end
+		end
 	end
+	fcCache.n, fcCache.t = n, now
 	return n
 end
 
@@ -1097,35 +1133,28 @@ end
 
 local function fireGuiButton(btn)
 	if not btn then return false end
+	if type(firesignal) == "function" then
+		pcall(function() firesignal(btn.Activated) end)
+		pcall(function() firesignal(btn.MouseButton1Click) end)
+		pcall(function() firesignal(btn.MouseButton1Down) end)
+		pcall(function() firesignal(btn.MouseButton1Up) end)
+		return true  -- 已触发，不再叠加 getconnections / Activate，避免回调被重复执行
+	end
 	local fired = false
 	pcall(function()
-		if type(firesignal) == "function" then
-			pcall(function() firesignal(btn.Activated) end)
-			pcall(function() firesignal(btn.MouseButton1Click) end)
-			pcall(function() firesignal(btn.MouseButton1Down) end)
-			pcall(function() firesignal(btn.MouseButton1Up) end)
-			fired = true
-		end
-	end)
-	pcall(function()
 		if type(getconnections) == "function" then
-			for _, sig in ipairs({ btn.Activated, btn.MouseButton1Click, btn.MouseButton1Down }) do
+			for _, sig in ipairs({ btn.Activated, btn.MouseButton1Click }) do
 				for _, c in ipairs(getconnections(sig) or {}) do
-					pcall(function()
-						if c.Function then c.Function() end
-						if c.Fire then c:Fire() end
-					end)
+					pcall(function() if c.Function then c.Function() end end)
 					fired = true
 				end
+				if fired then break end
 			end
 		end
 	end)
-	pcall(function()
-		if typeof(btn.Activate) == "function" then
-			btn:Activate()
-			fired = true
-		end
-	end)
+	if not fired then
+		pcall(function() btn:Activate() fired = true end)
+	end
 	return fired
 end
 
@@ -1193,6 +1222,31 @@ local function clickDialogueOption(name)
 		end
 	end
 	return false
+end
+
+local function dialogueOpen()
+	local d = me.PlayerGui and me.PlayerGui:FindFirstChild("Dialogue")
+	local f = d and d:FindFirstChild("Frame")
+	local ok, v = pcall(function() return f and f.Visible end)
+	return ok and v == true
+end
+
+-- 兜底关闭对话框（对话开着会锁住手机端视角/移动）。绝不点 Abandon。
+local CLOSE_OPTS = { "Goodbye", "Bye", "Not yet", "Keep Going", "Close", "OK", "Back" }
+local function closeDialogue()
+	for _ = 1, 6 do
+		if not dialogueOpen() then return true end
+		local opts = currentOptions()
+		for _, name in ipairs(CLOSE_OPTS) do
+			local hit = false
+			for _, x in ipairs(opts) do
+				if optionTextMatches(x, name) then hit = true break end
+			end
+			if hit and clickDialogueOption(name) then break end
+		end
+		task.wait(0.4)
+	end
+	return not dialogueOpen()
 end
 
 local function waitClickOption(name, timeout)
@@ -1441,6 +1495,7 @@ local function questJob(startDelay, fn)
 			warn("[钓鱼大师] 任务流程异常:", err)
 			notify("任务流程异常，已自动恢复", 3)
 		end
+		pcall(closeDialogue)  -- 流程无论成败，都不能把对话框留在屏幕上
 		state.pausedByQuest = false
 		state.busyJob = nil
 		quest.busy = false
@@ -1512,12 +1567,14 @@ startQuestRepeat = function(silent)
 	hookNotif(me.PlayerGui and me.PlayerGui:FindFirstChild("NotificationGui"))
 
 	task.spawn(function()
+		local pollN = 0
 		while quest.listening and quest.token == myToken and alive() do
 			-- 单轮保护：通知 UI 暂时不存在/重建时，不让一个异常永久杀死监听状态。
 			local ok, err = pcall(function()
 				-- 通知界面可能在重生后被重建，重新挂钩
 				hookNotif(me.PlayerGui and me.PlayerGui:FindFirstChild("NotificationGui"))
-				checkQuestNotification()
+				pollN = pollN + 1
+				if pollN % 3 == 1 then checkQuestNotification() end  -- 事件已实时监听，轮询仅作兜底
 				-- 守护：任务在进行且钓鱼没在跑 → 自动开钓；但用户手动停止 / 正在导航 / 作业中都不会被抢开
 				if CFG.autoRepeatQuest and state.wanted and not quest.busy and not state.active and not state.pausedByQuest and not nav.active then
 					local pg = me:FindFirstChild("PlayerGui")
@@ -1573,9 +1630,10 @@ local function setQuestRepeatEnabled(enabled, silent)
 end
 
 -- ===================== 6. 自动钓鱼主循环 =====================
-local function autoLoop()
-	local lastFish = fishCount()
-	while state.active and alive() do
+local function autoLoop(myRun)
+	local function running() return state.active and state.runId == myRun and alive() end
+	local lastFish = fishCount(true)
+	while running() do
 		if not isAliveChar() then
 			state.phase = "等待复活"
 			task.wait(0.8)
@@ -1592,17 +1650,21 @@ local function autoLoop()
 			end
 
 			local guard = os.clock()
-			while state.active and alive() and os.clock() - guard < 15 do
+			while running() and os.clock() - guard < 15 do
 				local st = getState()
 				if st == "Idle" or st == "Idling" or st == "?" then break end
 				task.wait(0.2)
 			end
-			if not state.active or not alive() then break end
+			if not running() then break end
+			if os.clock() - guard >= 15 then
+				local stg = getState()
+				if stg ~= "Idle" and stg ~= "Idling" and stg ~= "?" then pcall(giveUpFishing) end  -- 卡在非空闲态：强退
+			end
 
 			if lootVisible() then
 				state.phase = "收获"
 				collect()
-				local now = fishCount()
+				local now = fishCount(true)
 				if now > lastFish then
 					state.caught = state.caught + (now - lastFish)
 					lastFish = now
@@ -1619,14 +1681,15 @@ local function autoLoop()
 			if not skip then
 				state.phase = "等咬钩"
 				local tb = os.clock()
-				while state.active and alive() and os.clock() - tb < CFG.waitBiteTimeout do
+				while running() and os.clock() - tb < CFG.waitBiteTimeout do
 					local st = getState()
 					if st == "FirstPull" or st == "Reeling" then break end
 					task.wait(CFG.tick)
 				end
-				if not state.active or not alive() then break end
+				if not running() then break end
 				if os.clock() - tb >= CFG.waitBiteTimeout then
 					notify("等待咬钩超时，重抛")
+					pcall(giveUpFishing)  -- 复位游戏内钓鱼态，避免重抛卡死
 					skip = true
 				end
 			end
@@ -1640,7 +1703,7 @@ local function autoLoop()
 				local nextBurst = os.clock() + CFG.reelBurstEvery
 				local burstUntil = 0
 
-				while state.active and alive() and os.clock() - tr < CFG.reelTimeout do
+				while running() and os.clock() - tr < CFG.reelTimeout do
 					local st = getState()
 					if st ~= "Reeling" and st ~= "FirstPull" then break end
 
@@ -1666,14 +1729,15 @@ local function autoLoop()
 					state.reelCount = state.reelCount + 1
 					-- 技能改由独立 worker 统一释放（见 startSkillWorker），此处不再重复触发
 				end
-				if not state.active or not alive() then break end
+				if not running() then break end
 
+				if os.clock() - tr >= CFG.reelTimeout then pcall(giveUpFishing) end
 				state.phase = "收获"
 				local tc = os.clock()
-				while state.active and alive() and os.clock() - tc < 6 do
+				while running() and os.clock() - tc < 6 do
 					if lootVisible() then
 						collect()
-						local now = fishCount()
+						local now = fishCount(true)
 						if now > lastFish then
 							state.caught = state.caught + (now - lastFish)
 							lastFish = now
@@ -1715,58 +1779,97 @@ local function autoLoop()
 	end
 	state.phase = "待机"
 	state.fishName = "无"
-	if not state.active then stopQTEPatch() end
+end
+
+-- 主循环外壳：pcall 保护 + 线程计数；异常自动重试，连续多次失败才放弃（不留僵尸 active）
+local function loopMain(myRun)
+	state.loops = state.loops + 1
+	local errs = 0
+	while state.active and state.runId == myRun and alive() do
+		local ok, err = pcall(autoLoop, myRun)
+		if ok then break end
+		errs = errs + 1
+		warn("[钓鱼大师] 自动钓鱼异常:", err)
+		pcall(releaseInputs)
+		if errs >= 5 then
+			state.active = false
+			state.wanted = false
+			notify("自动钓鱼多次异常，已停止", 4)
+			break
+		end
+		task.wait(1)
+	end
+	state.loops = math.max(0, state.loops - 1)
 end
 
 startAuto = function(silent)
-	if state.active then return end
-	state.stopWhenRoundDone = false  -- 清除上一轮可能残留的让位请求，避免刚启动就被停
-	if not equipRod() then return end
-	local fp, fc = getFP(), getFC()
-	if not fp or not fc then
-		if not silent then notify("钓鱼系统不可用（请先站在水边）") end
-		return
-	end
-	state.active = true
-	state.wanted = true
-	startQTEPatch()
-	if state.startTime == 0 then state.startTime = os.clock() end
-	if not silent then
-		state.caught = 0
-		state.reelCount = 0
-		state.startTime = os.clock()
-		notify("自动钓鱼已启动")
-	end
-	state.conn = task.spawn(function()
-		local ok, err = xpcall(autoLoop, function(e) return tostring(e) end)
-		if not ok then
-			warn("[钓鱼大师] 自动钓鱼主循环异常：", err)
-			state.active = false
-			state.phase = "异常已恢复"
-			state.fishName = "无"
-			stopQTEPatch()
-			pcall(function()
-				local fpSafe = getFP()
-				if fpSafe then fpSafe:Fire(false) end
-			end)
+	if state.active or state.starting then return end
+	state.starting = true
+	state.startCancel = false
+	local okAll, err = pcall(function()
+		-- 旧循环还没退干净就等它（最多 2s），保证只会有一个主循环
+		local t0 = os.clock()
+		while state.loops > 0 and os.clock() - t0 < 2 do task.wait(0.05) end
+		if state.loops > 0 then
+			if not silent then notify("上一轮钓鱼尚未退出，请稍后再试") end
+			return
 		end
-		state.conn = nil
+		state.stopWhenRoundDone = false  -- 清除上一轮可能残留的让位请求，避免刚启动就被停
+		if not equipRod() then return end
+		if state.startCancel or not alive() then return end
+		local fp, fc = getFP(), getFC()
+		if not fp or not fc then
+			if not silent then notify("钓鱼系统不可用（请先站在水边）") end
+			return
+		end
+		state.runId = state.runId + 1
+		local myRun = state.runId
+		state.active = true
+		state.wanted = true
+		if state.startTime == 0 then state.startTime = os.clock() end
+		if not silent then
+			state.caught = 0
+			state.reelCount = 0
+			state.startTime = os.clock()
+			notify("自动钓鱼已启动")
+		end
+		state.conn = task.spawn(loopMain, myRun)
 	end)
+	state.starting = false
+	if not okAll then warn("[钓鱼大师] 启动异常:", err) end
 end
 
+-- 软停止：先让主循环自己在安全点退出（不再硬 cancel，避免合成按键停在半空），
+-- 超过 1.5s 才强制 cancel；之后统一释放输入并退出游戏内钓鱼态，防止锁视角。
 stopAuto = function(silent)
 	if not silent then state.wanted = false end -- 手动停止：任务守护不得再自动开钓
-	if not state.active and not state.conn then return end
+	if state.starting then state.startCancel = true end
+	if not state.active and state.loops == 0 then return end
 	state.active = false
-	stopQTEPatch()
+	state.runId = state.runId + 1
 	state.phase = "待机"
 	state.fishName = "无"
 	local fp = getFP()
 	pcall(function() if fp then fp:Fire(false) end end)
-	if state.conn then
-		pcall(function() task.cancel(state.conn) end)
-		state.conn = nil
-	end
+	local conn = state.conn
+	state.conn = nil
+	local myStop = state.runId
+	task.spawn(function()
+		local t0 = os.clock()
+		while state.loops > 0 and os.clock() - t0 < 1.5 do task.wait(0.05) end
+		if state.loops > 0 and conn then
+			pcall(function() task.cancel(conn) end)
+			state.loops = 0
+		end
+		pcall(releaseInputs)
+		if state.runId == myStop and not state.active then
+			task.wait(0.15)
+			local st = getState()
+			if st == "Throwing" or st == "Waiting" or st == "FirstPull" or st == "Reeling" then
+				pcall(giveUpFishing)
+			end
+		end
+	end)
 	if not silent then notify("自动钓鱼已停止 · 本次钓到 " .. state.caught .. " 条") end
 end
 
@@ -1785,6 +1888,8 @@ waitFishingRoundDone = function(timeout)
 		state.stopWhenRoundDone = false
 		stopAuto(true)
 	end
+	local t0 = os.clock()
+	while state.loops > 0 and os.clock() - t0 < 1.5 do task.wait(0.05) end
 	return not state.active
 end
 
@@ -1803,81 +1908,59 @@ local function islandById(id)
 	return nil
 end
 
--- 通过 Workspace.World.Islands 中的真实岛屿模型边界识别当前位置；
--- 若游戏没有提供可读模型边界，则回退到脚本内的岛屿导航坐标。
-local function islandBoundsDistance(inst, worldPos)
+-- 当前岛屿识别（低开销）：
+-- 1) 先用已知岛屿中心点判断（550 内直接命中，O(7) 纯数学）；
+-- 2) 仅在海上/远离中心点时，才用岛屿 Model 的包围盒（每个模型 120s 缓存一次，绝不每次扫描）。
+local boundsCache = {}
+local function modelBounds(model)
+	local c = boundsCache[model]
+	local now = os.clock()
+	if c and now - c.t < 120 then return c.cf, c.size end
 	local cf, size
-	local ok = pcall(function()
-		if inst:IsA("Model") then
-			cf, size = inst:GetBoundingBox()
-		end
-	end)
-	if ok and cf and size then
-		local p = cf:PointToObjectSpace(worldPos)
-		local dx = math.max(math.abs(p.X) - size.X * 0.5, 0)
-		local dz = math.max(math.abs(p.Z) - size.Z * 0.5, 0)
-		return math.sqrt(dx * dx + dz * dz)
+	if model:IsA("Model") then
+		local ok, a, b = pcall(function() return model:GetBoundingBox() end)
+		if ok then cf, size = a, b end
 	end
-
-	-- Folder 等非 Model 容器：用其 BasePart 的水平范围估算边界。
-	local minX, maxX, minZ, maxZ
-	local descendants = {}
-	if inst:IsA("BasePart") then
-		descendants[1] = inst
-	else
-		local okDesc, list = pcall(function() return inst:GetDescendants() end)
-		if okDesc then descendants = list end
-	end
-	for _, part in ipairs(descendants) do
-		if part:IsA("BasePart") then
-			local halfX, halfZ = part.Size.X * 0.5, part.Size.Z * 0.5
-			minX = math.min(minX or math.huge, part.Position.X - halfX)
-			maxX = math.max(maxX or -math.huge, part.Position.X + halfX)
-			minZ = math.min(minZ or math.huge, part.Position.Z - halfZ)
-			maxZ = math.max(maxZ or -math.huge, part.Position.Z + halfZ)
-		end
-	end
-	if not minX then return nil end
-	local dx = math.max(minX - worldPos.X, 0, worldPos.X - maxX)
-	local dz = math.max(minZ - worldPos.Z, 0, worldPos.Z - maxZ)
-	return math.sqrt(dx * dx + dz * dz)
+	boundsCache[model] = { cf = cf, size = size, t = now }
+	return cf, size
 end
 
 detectCurrentIsland = function()
 	local hrp = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
 	if not hrp then return nil end
 	local pos = hrp.Position
-	local folder = WS:FindFirstChild("World") and WS.World:FindFirstChild("Islands")
-	local best, bestDist
 
-	if folder then
-		for _, model in ipairs(folder:GetChildren()) do
-			local meta = islandById(model.Name)
-			if not meta then
-				for _, candidate in ipairs(ISLANDS) do
-					if model.Name:lower():find(candidate.id:lower(), 1, true) then meta = candidate break end
-				end
+	local near, nearD
+	for _, candidate in ipairs(ISLANDS) do
+		local dx, dz = pos.X - candidate.pos.X, pos.Z - candidate.pos.Z
+		local d = math.sqrt(dx * dx + dz * dz)
+		if not nearD or d < nearD then near, nearD = candidate, d end
+	end
+	if near and nearD <= 550 then return near end
+
+	local folder = WS:FindFirstChild("World") and WS.World:FindFirstChild("Islands")
+	if not folder then return nil end
+	local best, bestDist
+	for _, model in ipairs(folder:GetChildren()) do
+		local meta = islandById(model.Name)
+		if not meta then
+			local lname = model.Name:lower()
+			for _, candidate in ipairs(ISLANDS) do
+				if lname:find(candidate.id:lower(), 1, true) then meta = candidate break end
 			end
-			if meta then
-				local distance = islandBoundsDistance(model, pos)
-				if distance and (not bestDist or distance < bestDist) then
-					best, bestDist = meta, distance
-				end
+		end
+		if meta then
+			local cf, size = modelBounds(model)
+			if cf and size then
+				local p = cf:PointToObjectSpace(pos)
+				local dx = math.max(math.abs(p.X) - size.X * 0.5, 0)
+				local dz = math.max(math.abs(p.Z) - size.Z * 0.5, 0)
+				local d = math.sqrt(dx * dx + dz * dz)
+				if not bestDist or d < bestDist then best, bestDist = meta, d end
 			end
 		end
 	end
 	if best and bestDist <= 180 then return best end
-
-	-- 备用：地图模型命名/边界不可用时，按已知导航点判断最近岛屿。
-	local fallback, fallbackDist
-	for _, candidate in ipairs(ISLANDS) do
-		local dx, dz = pos.X - candidate.pos.X, pos.Z - candidate.pos.Z
-		local d = math.sqrt(dx * dx + dz * dz)
-		if not fallbackDist or d < fallbackDist then
-			fallback, fallbackDist = candidate, d
-		end
-	end
-	if fallback and fallbackDist <= 550 then return fallback end
 	return nil
 end
 
@@ -2206,7 +2289,7 @@ local fishToggle = fgLeft:AddToggle("AutoFishEnabled", {
 	end,
 })
 -- 使用新的唯一控件 ID，避免旧版 Obsidian 配置/控件缓存残留影响开关。
-local skillToggle = fgLeft:AddToggle("AutoUseSkillEnabled_v2", {
+skillToggle = fgLeft:AddToggle("AutoUseSkillEnabled_v2", {
 	Text = "自动使用技能",
 	Default = state.skillEnabled,
 	Callback = function(v)
@@ -2214,6 +2297,15 @@ local skillToggle = fgLeft:AddToggle("AutoUseSkillEnabled_v2", {
 		state.skillEnabled = enabled
 		CFG.useSkill = enabled -- 保留旧配置字段兼容性
 		if enabled then startSkillWorker() else stopSkillWorker() end
+	end,
+})
+fgLeft:AddToggle("AutoQTE", {
+	Text = "自动小游戏(方向键)",
+	Default = CFG.autoQTE,
+	Tooltip = "收线时自动应答 左/右/上 方向提示（QTE）",
+	Callback = function(v)
+		CFG.autoQTE = (v == true)
+		if CFG.autoQTE then startQteWorker() else stopQteWorker() end
 	end,
 })
 fgLeft:AddToggle("AutoQuest", {
@@ -2228,6 +2320,7 @@ local statusLbl = addWrapLabel(fgRight, "状态：待机")
 
 -- ---------- 船只导航 ----------
 local tabNav = Window:AddTab("船只导航", "ship")
+local navSpeedTok = 0
 local ngLeft = tabNav:AddLeftGroupbox("岛屿")
 local ngRight = tabNav:AddRightGroupbox("车辆")
 ngRight:AddSlider("NavigationSpeed", {
@@ -2244,7 +2337,14 @@ ngRight:AddSlider("NavigationSpeed", {
 	Tooltip = "0=原生驾驶；1-6=自定义速度，数值越大越快。导航中修改会即时生效。",
 	Callback = function(value)
 		CAR_CFG.step = math.clamp(math.floor((tonumber(value) or 0) + 0.5), 0, 6)
-		notify(CAR_CFG.step == 0 and "导航速度：原生驾驶" or ("导航速度：自定义 " .. CAR_CFG.step))
+		-- 拖动滑条会连续触发回调：停手 0.5s 后只提示一次
+		navSpeedTok = navSpeedTok + 1
+		local tok = navSpeedTok
+		task.delay(0.5, function()
+			if tok == navSpeedTok and alive() then
+				notify(CAR_CFG.step == 0 and "导航速度：原生驾驶" or ("导航速度：自定义 " .. CAR_CFG.step))
+			end
+		end)
 	end,
 })
 for _, is in ipairs(ISLANDS) do
@@ -2299,13 +2399,16 @@ local function sellAllFish(immediate)
 	if state.selling then notify("卖鱼进行中") return false end
 	-- 优先级：任务 > 卖鱼。任务在跑/正在接任务时，卖鱼直接放弃本次（下个周期再触发）
 	if state.busyJob == "quest" or quest.busy then return false end
-	if fishCount() <= 0 then notify("库存为 0，无需卖出") return false end  -- 库存为 0 不卖（自动/手动都拦）
+	if fishCount(true) <= 0 then notify("库存为 0，无需卖出") return false end  -- 库存为 0 不卖（自动/手动都拦）
 	state.selling=true
 	state.busyJob="sell"
 	state.sellAbort=false
 	local wasActive=state.active
 	local wasSkill=state.skillEnabled
+	local restored = false
 	local function restoreAfterSell()
+		if restored then return end  -- 幂等：多处/异常路径重复调用也只恢复一次
+		restored = true
 		state.selling=false
 		local tookOver = state.busyJob ~= "sell"  -- 任务是否已接管锁
 		if not tookOver then state.busyJob=nil end
@@ -2324,7 +2427,7 @@ local function sellAllFish(immediate)
 		pcall(function() skillToggle:SetValue(false) end)  -- 同步 UI 显示
 	end
 	if wasActive then state.wanted=false end
-	task.spawn(function()
+	local function sellFlow()
 		if wasActive and immediate then
 			-- 立即卖出：不等待当前这一轮，硬停钓鱼线程并 FishGiveUp 强退游戏内钓鱼态
 			stopAuto(true)
@@ -2351,7 +2454,7 @@ local function sellAllFish(immediate)
 		local npc,dist=findFishMerchant()
 		if not npc then notify("找不到鱼贩NPC"); restoreAfterSell(); return end
 		local hrp=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
-		local nh=npc.HumanoidRootPart
+		local nh=npc:FindFirstChild("HumanoidRootPart")
 		local pp=nh and nh:FindFirstChildOfClass("ProximityPrompt")
 		if not (hrp and nh and pp) then notify("鱼贩交互异常"); restoreAfterSell(); return end
 		-- 记录卖鱼前的位置，卖完微步平移回原位（不传送）
@@ -2427,15 +2530,18 @@ local function sellAllFish(immediate)
 			task.wait(0.5)
 		end
 		task.wait(0.5)
-		local dlg=me.PlayerGui.Dialogue and me.PlayerGui.Dialogue:FindFirstChild("Frame")
-		local okv,dv=pcall(function() return dlg and dlg.Visible end)
-		if okv and dv then
-			-- 兜底：再找一次（有的版本按钮叫 Bye / Close）
-			for _,nm in ipairs({"Goodbye.","Bye","Close"}) do if clickOpt(nm) then break end end
-		end
+		closeDialogue()  -- 兜底关闭（Goodbye / Bye / Close…），对话不关会锁视角
 		-- 卖完微步平移回卖鱼前的位置，再恢复钓鱼
 		returnToOrigin()
 		notify("卖鱼完成，已回到原位置")
+	end
+	task.spawn(function()
+		local ok, err = pcall(sellFlow)
+		if not ok then
+			warn("[钓鱼大师] 卖鱼流程异常:", err)
+			notify("卖鱼流程异常，已自动恢复", 3)
+		end
+		if state.busyJob == "sell" then pcall(closeDialogue) end  -- 仍持有作业锁才清对话，避免误关任务对话
 		restoreAfterSell()
 	end)
 	return true
@@ -2538,7 +2644,9 @@ setAntiAfk(true)
 
 local function cleanupAll()
 	stopAuto(true)
-	stopQTEPatch()
+	stopSkillWorker()
+	stopQteWorker()
+	pcall(releaseInputs)
 	stopQuestRepeat(true)
 	stopNav(true)
 	setAntiAfk(false)
@@ -2557,19 +2665,25 @@ pcall(function() WU_BG.tab(Obsidian, Window) end)
 
 -- ===================== 9. 实时状态面板刷新（0.4s 低频） =====================
 local qTick, qActive = 0, false
+local lblCache = setmetatable({}, { __mode = "k" })
+local function setLbl(lbl, txt)
+	if not lbl or lblCache[lbl] == txt then return end  -- 文本没变不重复刷新，省掉无谓的重排
+	lblCache[lbl] = txt
+	pcall(function() lbl:SetText(txt) end)
+end
+local sellRetryAt, dlgSince = 0, nil
 task.spawn(function()
 	while alive() do
+		local okTick, errTick = pcall(function()
 		qTick = qTick + 1
 		local invCount = fishCount()
 		if qTick % 5 == 1 then qActive = hasActiveQuest() end
-		if qTick % 3 == 1 then
+		if qTick % 8 == 1 then
 			local current = detectCurrentIsland and detectCurrentIsland() or nil
 			state.currentIsland = current and current.name or "未识别"
 			state.currentIslandId = current and current.id or nil
 		end
-		if islandStatusLbl then
-			pcall(function() islandStatusLbl:SetText("当前岛屿：" .. tostring(state.currentIsland)) end)
-		end
+		setLbl(islandStatusLbl, "当前岛屿：" .. tostring(state.currentIsland))
 		if statusLbl then
 			local elapsed = (state.active and state.startTime > 0) and math.floor(os.clock() - state.startTime) or 0
 			local txt = string.format("%s · %s\n收获 %d 条 · 收线 %d 次 · %02d:%02d\n任务：%s",
@@ -2578,17 +2692,25 @@ task.spawn(function()
 			if nav.active then
 				txt = txt .. string.format("\n导航：%s 剩余 %.0f m", nav.targetName, nav.dist)
 			end
-			pcall(function() statusLbl:SetText(txt) end)
+			setLbl(statusLbl, txt)
 		end
 		-- 自动卖鱼调度：库存为 0 / 任务占用 时跳过；库存达标 / 定时到点任一满足即卖
 		-- 任务优先级最高：任务在跑(busyJob=quest 或 quest.busy)时绝不发起卖鱼，避免撞车
-		if not state.selling and not state.busyJob and not quest.busy and invCount > 0 then
+		if not state.selling and not state.busyJob and not quest.busy and invCount > 0 and os.clock() >= sellRetryAt then
 			local due = (sellCfg.enabled and invCount >= sellCfg.threshold)
 				or (sellCfg.timerEnabled and os.time() >= sellCfg.nextAt)
 			if due then
 				sellCfg.nextAt = os.time() + sellCfg.intervalMin * 60
+				sellRetryAt = os.clock() + 90  -- 失败（找不到鱼贩等）也至少隔 90s 再试，避免每轮打断钓鱼刷屏
 				sellAllFish()
 			end
+		end
+		-- 钓鱼中对话框却一直开着（会锁视角）：超过 8s 自动关掉
+		if state.active and not state.busyJob and not state.selling and dialogueOpen() then
+			dlgSince = dlgSince or os.clock()
+			if os.clock() - dlgSince > 8 then dlgSince = nil; task.spawn(closeDialogue) end
+		else
+			dlgSince = nil
 		end
 		if sellStatusLbl then
 			local txt = string.format("当前库存：%d 条\n库存达标：%s（≥ %d）\n定时卖出：%s",
@@ -2600,18 +2722,22 @@ task.spawn(function()
 			end
 			if state.selling then txt = txt .. "\n正在卖出…" end
 			if state.busyJob == "quest" then txt = txt .. "\n[任务作业中·卖鱼让位]" end
-			pcall(function() sellStatusLbl:SetText(txt) end)
+			setLbl(sellStatusLbl, txt)
 		end
 		-- 被任务/错误自动停止时同步开关显示
-		if fishToggle.Value ~= state.active and not state.pausedByQuest and os.clock() - state.lastToggle > 1.5 then
+		if fishToggle.Value ~= state.active and not state.pausedByQuest and not state.busyJob
+			and not state.selling and not state.starting and os.clock() - state.lastToggle > 1.5 then
 			pcall(function() fishToggle:SetValue(state.active) end)
 		end
+		end)
+		if not okTick then warn("[钓鱼大师] 状态刷新异常:", errTick) end
 		task.wait(0.5)
 	end
 end)
 
 -- ===================== 10. 启动收尾 =====================
 notify("钓鱼大师（优化版）已加载 · 站在水边即可开始")
+if CFG.autoQTE then startQteWorker() end
 if state.skillEnabled then startSkillWorker() end  -- 技能开关默认开启时启动独立 worker
 if CFG.autoRepeatQuest then
 	task.spawn(function()
@@ -2627,6 +2753,7 @@ env.__FISH_MASTER = {
 	skillToggle = skillToggle,
 	fishToggle = fishToggle,
 	skillWorker = skillWorker,
+	qte = qte,
 	giveUpFishing = giveUpFishing,
 	quest = quest,
 	nav = nav,
