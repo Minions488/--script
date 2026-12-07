@@ -636,6 +636,11 @@ local CFG = {
 	reelTimeout = 180,
 	collectDelay = 0.35,
 	tick = 0.1,
+	loopGap = 0.25,    -- 一轮结束到下一轮开始的间隔
+	pollGap = 0.2,     -- 等待空闲/等待收获页时的轮询间隔
+	tapHold = 0.07,    -- 收鱼页点击按住时长
+	tapGap = 0.14,     -- 两次点击间隔
+	fast = true,       -- 极速模式（UI 可切换）
 	useSkill = false,        -- 默认关闭：加载脚本后不自动开启任何功能
 	skillInterval = 0.35,
 	skillSlots = { true, true, true, true },
@@ -648,6 +653,19 @@ local CFG = {
 	autoQTE = false,         -- 收线小游戏方向键自动应答（默认关闭）
 	questDifficulty = "Easy",
 }
+
+-- 极速 / 稳妥 两套节奏：极速模式把所有“固定等待”压到 1~2 帧，用状态轮询代替定时睡眠
+local SPEED = {
+	safe = { collectDelay = 0.35, tick = 0.1, loopGap = 0.25, pollGap = 0.2, tapHold = 0.07, tapGap = 0.14,
+		reelIdleInterval = 0.15, reelBurstEvery = 3.0, reelBurstDuration = 0.6, reelBurstInterval = 0.04 },
+	fast = { collectDelay = 0.04, tick = 0.03, loopGap = 0.03, pollGap = 0.03, tapHold = 0.03, tapGap = 0.05,
+		reelIdleInterval = 0.06, reelBurstEvery = 1.0, reelBurstDuration = 0.5, reelBurstInterval = 0.03 },
+}
+local function applySpeed(fast)
+	CFG.fast = fast and true or false
+	for k, v in pairs(fast and SPEED.fast or SPEED.safe) do CFG[k] = v end
+end
+applySpeed(CFG.fast)
 
 local state = {
 	active = false,
@@ -984,8 +1002,13 @@ local function cast()
 	state.lastCast = os.clock()
 	local st = fc and fcall(fc, "GetState") or nil
 	if st ~= "Throwing" and st ~= "Waiting" and st ~= "Holding" then
-		task.wait(0.35)
-		if state.active and alive() then doCharge() end
+		-- 不再固定睡 0.35s：状态一进入抛竿/等待就立刻继续，没进入才补一次蓄力
+		local t1 = os.clock()
+		repeat
+			task.wait(0.02)
+			st = fc and fcall(fc, "GetState") or nil
+		until os.clock() - t1 > (CFG.fast and 0.2 or 0.35) or st == "Throwing" or st == "Waiting" or st == "Holding" or not state.active
+		if state.active and alive() and st ~= "Throwing" and st ~= "Waiting" and st ~= "Holding" then doCharge() end
 	end
 	return true
 end
@@ -999,20 +1022,21 @@ local function fishNameReal()
 	return nil
 end
 
-local lootLbl, lootScanAt = nil, -99
+local lootLbl, lootScanAt, lootWasVis = nil, -99, false
 local function lootVisible()
 	local pg = me.PlayerGui
 	local loot = pg and pg:FindFirstChild("Loot")
 	local fishing = loot and loot:FindFirstChild("Fishing")
 	if not fishing then return false end
 	local okf, fvis = pcall(function() return fishing.Visible end)
-	if not okf or not fvis then return false end
+	if not okf or not fvis then lootWasVis = false return false end
+	if not lootWasVis then lootWasVis = true; lootScanAt = -99 end  -- 刚弹出：不等节流，立即识别
 	-- 命中缓存：不再每次遍历整个 Loot 界面
 	if lootLbl and lootLbl.Parent and lootLbl:IsDescendantOf(fishing) then
 		local ok, vis = pcall(function() return lootLbl.Visible and tostring(lootLbl.Text):find("Fish Caught") ~= nil end)
 		if ok and vis then return true end
 	end
-	if os.clock() - lootScanAt < 0.4 then return false end
+	if os.clock() - lootScanAt < 0.15 then return false end
 	lootScanAt = os.clock()
 	for _, d in ipairs(fishing:GetDescendants()) do
 		if d:IsA("TextLabel") and tostring(d.Text):find("Fish Caught") then
@@ -1046,33 +1070,44 @@ local function waitUserIdle(maxWait)
 	local t0 = os.clock()
 	while userTouching() and os.clock() - t0 < maxWait do task.wait(0.1) end
 end
+-- 触摸事件：状态必须用数值 Begin=0 / End=2 / Cancel=3。
+-- 旧代码传 true/false：false 会被当成 0=Begin，于是“抬起”反而又按下一次，留下一根永远不松开的“幽灵手指”，
+-- 表现就是屏幕只能双指缩放、单指拖不动视角。数值调用失败才回退布尔写法。
+local function sendTouch(phase, x, y)
+	local num = (phase == "begin") and 0 or (phase == "end") and 2 or 3
+	local ok = pcall(function() VIM:SendTouchEvent(1, num, x, y) end)
+	if not ok then pcall(function() VIM:SendTouchEvent(1, phase == "begin", x, y, UIS) end) end
+end
+local function screenCenter()
+	local vp = WS.CurrentCamera and WS.CurrentCamera.ViewportSize
+	return vp and math.floor(vp.X / 2) or 300, vp and math.floor(vp.Y / 2) or 300
+end
 local function tap(kind, x, y, hold)
 	tapDown = { kind = kind, x = x, y = y }
-	pcall(function()
-		if kind == "touchU" then VIM:SendTouchEvent(1, true, x, y, UIS)
-		elseif kind == "touchG" then VIM:SendTouchEvent(1, true, x, y, game)
-		else VIM:SendMouseButtonEvent(x, y, 0, true, UIS, 1) end
-	end)
-	task.wait(hold)
-	pcall(function()
-		if kind == "touchU" then VIM:SendTouchEvent(1, false, x, y, UIS)
-		elseif kind == "touchG" then VIM:SendTouchEvent(1, false, x, y, game)
-		else VIM:SendMouseButtonEvent(x, y, 0, false, UIS, 1) end
-	end)
+	if kind == "mouse" then
+		pcall(function() VIM:SendMouseButtonEvent(x, y, 0, true, UIS, 1) end)
+		task.wait(hold)
+		pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, UIS, 1) end)
+	else
+		sendTouch("begin", x, y)
+		task.wait(hold)
+		sendTouch("end", x, y)
+		sendTouch("end", x, y)  -- 重复抬起无副作用，确保不残留
+	end
 	tapDown = nil
 end
 
--- 释放所有可能残留的合成输入（触摸/鼠标/抛竿键），防止手机端视角被锁
+-- 释放所有可能残留的合成输入（触摸/鼠标/抛竿键）。无条件补发抬起+取消，防止手机端视角被幽灵手指锁住
 local function releaseInputs()
 	local t = tapDown
 	tapDown = nil
-	if t then
-		pcall(function()
-			if t.kind == "touchU" then VIM:SendTouchEvent(1, false, t.x, t.y, UIS)
-			elseif t.kind == "touchG" then VIM:SendTouchEvent(1, false, t.x, t.y, game)
-			else VIM:SendMouseButtonEvent(t.x, t.y, 0, false, UIS, 1) end
-		end)
+	local x, y
+	if t then x, y = t.x, t.y else x, y = screenCenter() end
+	if t and t.kind == "mouse" then
+		pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, UIS, 1) end)
 	end
+	sendTouch("end", x, y)
+	sendTouch("cancel", x, y)
 	local fp = getFP()
 	pcall(function() if fp then fp:Fire(false) end end)
 end
@@ -1084,11 +1119,11 @@ local function collect()
 	local cy = vp and math.floor(vp.Y / 2) or 300
 	for _ = 1, 3 do
 		waitUserIdle(1.5)
-		tap("touchU", cx, cy, 0.07)
-		task.wait(0.14)
+		tap("touchU", cx, cy, CFG.tapHold)
+		task.wait(CFG.tapGap)
 		if not lootVisible() then break end
 	end
-	if lootVisible() then waitUserIdle(1.5); tap("touchG", cx, cy, 0.08) end
+	if lootVisible() then waitUserIdle(1.5); tap("touchU", cx, cy, CFG.tapHold + 0.01) end
 	-- 手机端不发鼠标事件：合成鼠标会让游戏把输入模式切成键鼠，导致触屏视角/摇杆失效
 	if lootVisible() and not UIS.TouchEnabled then tap("mouse", cx, cy, 0.07) end
 	task.wait(CFG.collectDelay)
@@ -1309,14 +1344,13 @@ end
 -- __FISH_MASTER.AVOID.enabled=false：关闭巡航，直线平滑平移。
 local AVOID = {
 	enabled = true,
-	speed = 95,        -- 水平/斜向巡航速度 studs/s
+	speed = 70,        -- 水平/斜向巡航速度 studs/s（与旧版逐步平移速度相当，服务器可接受）
 	sampleStep = 8,    -- 沿途采样间距
 	clearance = 3,     -- 越过障碍物的额外净空
 	timeout = 8,       -- 单次平移最短超时（实际按距离/速度自动放宽）
 	sellSpeed = 40,    -- 卖鱼平移速度 studs/s（比任务靠近更慢更稳）
 	ignoreGroundNormalY = 0.5,
 }
-local _glideHrp  -- 正在被锚定的 HRP（卸载时兜底解除）
 
 local function avoidParams(extra)
 	local rp = RaycastParams.new()
@@ -1387,14 +1421,27 @@ local function groundDest(pos, ignore)
 	return pos
 end
 
--- 平滑平移到 dest。opts.ignore=目标模型（射线忽略）；opts.abort=返回 true 则中断。
--- 返回 true=到达；false=中断/失败（任何情况下都会解除锚定）
+-- 平滑平移到 dest。opts.ignore=目标模型（射线忽略）；opts.abort=返回 true 则中断；opts.speed=速度。
+-- 为什么不再锚定：客户端锚定后位置不会像物理那样连续同步给服务器，终点一次性“瞬移”容易被服务器拉回，
+-- 表现就是“滑不动”。这里改为：全程保持角色无碰撞(每个物理步重置) + 每帧设置 CFrame 并清速度，
+-- 服务器看到的是连续位移。坐着(车/船)时先下车，否则会把整辆车一起拖着走。
+-- 若检测到被反复拉回（实际位置偏离我们设置的位置），自动改用锚定兜底并给出提示。
+local _glideCleanup
 local function glideTo(dest, opts)
 	opts = opts or {}
 	local char = me.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not hrp then return false end
+	if hum and hum.SeatPart then
+		hum.Sit = false
+		pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+		local t0 = os.clock()
+		while hum.SeatPart and os.clock() - t0 < 1 do task.wait(0.05) end
+		task.wait(0.1)
+		hrp = char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return false end
+	end
 	local start = hrp.Position
 	local rot = hrp.CFrame.Rotation
 	local H = Vector3.new(dest.X - start.X, 0, dest.Z - start.Z)
@@ -1423,7 +1470,6 @@ local function glideTo(dest, opts)
 		if okP and res then pts = res end
 	end
 
-	-- 折线分段长度
 	local segLen, total = {}, 0
 	for i = 1, #pts - 1 do
 		segLen[i] = (pts[i + 1] - pts[i]).Magnitude
@@ -1440,42 +1486,72 @@ local function glideTo(dest, opts)
 		return pts[#pts]
 	end
 
+	-- 持续无碰撞
+	local parts, orig = {}, {}
+	pcall(function()
+		for _, d in ipairs(char:GetDescendants()) do
+			if d:IsA("BasePart") then parts[#parts + 1] = d; orig[d] = d.CanCollide end
+		end
+	end)
+	local noclip = RunService.Stepped:Connect(function()
+		for i = 1, #parts do parts[i].CanCollide = false end
+	end)
+	local anchoredFallback = false
+	local function cleanup()
+		pcall(function() noclip:Disconnect() end)
+		for d, c in pairs(orig) do pcall(function() d.CanCollide = c end) end
+		pcall(function()
+			if hrp and hrp.Parent then
+				hrp.Anchored = false
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+			end
+		end)
+		if _glideCleanup == cleanup then _glideCleanup = nil end
+	end
+	_glideCleanup = cleanup
+
 	local speed = tonumber(opts.speed) or AVOID.speed
 	local maxT = math.max(AVOID.timeout, total / math.max(speed, 5) * 1.6 + 2)
 	local arrived, aborted = false, false
 	pcall(function()
-		hrp.Anchored = true
-		_glideHrp = hrp
 		local travelled, t0 = 0, os.clock()
+		local expected, fights = nil, 0
 		while true do
 			local dt = math.min(RunService.Heartbeat:Wait(), 0.1)
 			if not alive() or not hrp.Parent then break end
 			if opts.abort and opts.abort() then aborted = true break end
+			-- 被服务器/脚本反复拉回：改用锚定兜底
+			if expected and not anchoredFallback then
+				if (hrp.Position - expected).Magnitude > 12 then fights = fights + 1 else fights = 0 end
+				if fights >= 5 then
+					anchoredFallback = true
+					hrp.Anchored = true
+					warn("[钓鱼大师] 平移被拉回，改用锚定模式")
+				end
+			end
 			local remain = total - travelled
 			if remain <= 0.05 or os.clock() - t0 > maxT then arrived = true break end
-			-- 起步/收尾缓动，中段匀速
 			local k = math.clamp(math.min(travelled + 3, remain + 1) / 14, 0.25, 1)
 			travelled = math.min(total, travelled + speed * k * dt)
-			hrp.CFrame = CFrame.new(posAt(travelled)) * rot
+			local p = posAt(travelled)
+			expected = p
+			hrp.CFrame = CFrame.new(p) * rot
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.AssemblyAngularVelocity = Vector3.zero
 		end
-		if arrived and hrp.Parent then hrp.CFrame = CFrame.new(dest) * rot end
-	end)
-	pcall(function()
-		if hrp and hrp.Parent then
-			hrp.Anchored = false
+		if arrived and hrp.Parent then
+			hrp.CFrame = CFrame.new(dest) * rot
 			hrp.AssemblyLinearVelocity = Vector3.zero
 		end
 	end)
-	_glideHrp = nil
+	cleanup()
 	return arrived and not aborted
 end
 AVOID.glideTo, AVOID.groundDest = glideTo, groundDest
 AVOID.release = function()
-	local h = _glideHrp
-	_glideHrp = nil
-	if h then pcall(function() h.Anchored = false end) end
+	local c = _glideCleanup
+	if c then pcall(c) end
 end
 
 -- 一键解锁：释放残留输入/锚定、关对话框、恢复相机类型与角色状态、退出游戏内钓鱼态。
@@ -1851,7 +1927,7 @@ local function autoLoop(myRun)
 			while running() and os.clock() - guard < 15 do
 				local st = getState()
 				if st == "Idle" or st == "Idling" or st == "?" then break end
-				task.wait(0.2)
+				task.wait(CFG.pollGap)
 			end
 			if not running() then break end
 			if os.clock() - guard >= 15 then
@@ -1952,7 +2028,7 @@ local function autoLoop(myRun)
 					end
 					local st = getState()
 					if st == "Idle" or st == "Idling" then break end
-					task.wait(0.25)
+					task.wait(CFG.pollGap)
 				end
 			end
 
@@ -1972,7 +2048,7 @@ local function autoLoop(myRun)
 				pcall(function() if fp3 then fp3:Fire(false) end end)
 				break
 			end
-			task.wait(0.25)
+			task.wait(CFG.loopGap)
 		end
 	end
 	state.phase = "待机"
@@ -2754,6 +2830,12 @@ skillToggle = fgLeft:AddToggle("AutoUseSkillEnabled_v2", {
 		CFG.useSkill = enabled -- 保留旧配置字段兼容性
 		if enabled then startSkillWorker() else stopSkillWorker() end
 	end,
+})
+fgLeft:AddToggle("FastFishing", {
+	Text = "极速钓鱼",
+	Default = CFG.fast,
+	Tooltip = "把收鱼页点击、抛竿间隔、收线点击频率压到极限（蓄力和咬钩等待由游戏决定）。关闭则用稳妥节奏。",
+	Callback = function(v) applySpeed(v == true) end,
 })
 fgLeft:AddToggle("AutoQTE", {
 	Text = "自动小游戏(方向键)",
