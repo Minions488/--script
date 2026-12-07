@@ -1111,21 +1111,32 @@ local function releaseInputs()
 	pcall(function() if fp then fp:Fire(false) end end)
 end
 
+-- 收鱼页是否还开着：直接看 Loot.Fishing 容器是否可见（比找文字标签稳，不受节流影响）
+local function lootPageOpen()
+	local pg = me.PlayerGui
+	local loot = pg and pg:FindFirstChild("Loot")
+	local fishing = loot and loot:FindFirstChild("Fishing")
+	if not fishing then return false end
+	local ok, v = pcall(function() return fishing.Visible end)
+	return ok and v == true
+end
+
+-- 持续点击直到页面真正关闭（最长 3s）：第一下可能被入场动画吞掉，所以每隔 tapGap 再点，
+-- 触摸交替 UIS/game 两种写法，连点 4 次仍没关再补鼠标；已关闭则连续 2 次确认后立即返回。
 local function collect()
 	if not lootVisible() then return false end
-	local vp = WS.CurrentCamera and WS.CurrentCamera.ViewportSize
-	local cx = vp and math.floor(vp.X / 2) or 300
-	local cy = vp and math.floor(vp.Y / 2) or 300
-	for _ = 1, 3 do
-		waitUserIdle(0.8)
-		tap("touchU", cx, cy, CFG.tapHold)
+	local cx, cy = screenCenter()
+	local t0, n, gone = os.clock(), 0, 0
+	while os.clock() - t0 < 3 and alive() do
+		n = n + 1
+		tap((n % 2 == 1) and "touchU" or "touchG", cx, cy, CFG.tapHold)
+		if n >= 4 and n % 2 == 0 and lootPageOpen() then tap("mouse", cx, cy, 0.05); endTouch(cx, cy) end
 		task.wait(CFG.tapGap)
-		if not lootVisible() then break end
+		if lootPageOpen() then gone = 0 else
+			gone = gone + 1
+			if gone >= 2 then break end
+		end
 	end
-	if lootVisible() then waitUserIdle(0.8); tap("touchG", cx, cy, CFG.tapHold + 0.01) end
-	-- 手机端不发鼠标事件：合成鼠标会让游戏把输入模式切成键鼠，导致触屏视角/摇杆失效
-	-- 触摸都点不掉时才用鼠标兜底（保证不卡在收鱼页），点完立即补抬起
-	if lootVisible() then tap("mouse", cx, cy, 0.07); endTouch(cx, cy) end
 	task.wait(CFG.collectDelay)
 	return true
 end
