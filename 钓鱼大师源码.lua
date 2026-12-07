@@ -1070,13 +1070,12 @@ local function waitUserIdle(maxWait)
 	local t0 = os.clock()
 	while userTouching() and os.clock() - t0 < maxWait do task.wait(0.1) end
 end
--- 触摸事件：状态必须用数值 Begin=0 / End=2 / Cancel=3。
--- 旧代码传 true/false：false 会被当成 0=Begin，于是“抬起”反而又按下一次，留下一根永远不松开的“幽灵手指”，
--- 表现就是屏幕只能双指缩放、单指拖不动视角。数值调用失败才回退布尔写法。
-local function sendTouch(phase, x, y)
-	local num = (phase == "begin") and 0 or (phase == "end") and 2 or 3
-	local ok = pcall(function() VIM:SendTouchEvent(1, num, x, y) end)
-	if not ok then pcall(function() VIM:SendTouchEvent(1, phase == "begin", x, y, UIS) end) end
+-- 触摸事件：先用原来已验证能点掉“Fish Caught”的布尔写法（按下 true / 抬起 false），
+-- 再补发数值 End(2)+Cancel(3) 清理：若执行器把 false 当成 Begin 而留下“幽灵手指”（表现为屏幕只能缩放不能滑动），
+-- 这一步会把它结束掉；若本来就正常，多发的 End 无副作用。
+local function endTouch(x, y)
+	pcall(function() VIM:SendTouchEvent(1, 2, x, y) end)
+	pcall(function() VIM:SendTouchEvent(1, 3, x, y) end)
 end
 local function screenCenter()
 	local vp = WS.CurrentCamera and WS.CurrentCamera.ViewportSize
@@ -1084,20 +1083,21 @@ local function screenCenter()
 end
 local function tap(kind, x, y, hold)
 	tapDown = { kind = kind, x = x, y = y }
+	local layer = (kind == "touchG") and game or UIS
 	if kind == "mouse" then
 		pcall(function() VIM:SendMouseButtonEvent(x, y, 0, true, UIS, 1) end)
 		task.wait(hold)
 		pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, UIS, 1) end)
 	else
-		sendTouch("begin", x, y)
+		pcall(function() VIM:SendTouchEvent(1, true, x, y, layer) end)
 		task.wait(hold)
-		sendTouch("end", x, y)
-		sendTouch("end", x, y)  -- 重复抬起无副作用，确保不残留
+		pcall(function() VIM:SendTouchEvent(1, false, x, y, layer) end)
+		endTouch(x, y)
 	end
 	tapDown = nil
 end
 
--- 释放所有可能残留的合成输入（触摸/鼠标/抛竿键）。无条件补发抬起+取消，防止手机端视角被幽灵手指锁住
+-- 释放所有可能残留的合成输入（触摸/鼠标/抛竿键），防止手机端视角被幽灵手指锁住
 local function releaseInputs()
 	local t = tapDown
 	tapDown = nil
@@ -1106,8 +1106,7 @@ local function releaseInputs()
 	if t and t.kind == "mouse" then
 		pcall(function() VIM:SendMouseButtonEvent(x, y, 0, false, UIS, 1) end)
 	end
-	sendTouch("end", x, y)
-	sendTouch("cancel", x, y)
+	endTouch(x, y)
 	local fp = getFP()
 	pcall(function() if fp then fp:Fire(false) end end)
 end
@@ -1118,14 +1117,15 @@ local function collect()
 	local cx = vp and math.floor(vp.X / 2) or 300
 	local cy = vp and math.floor(vp.Y / 2) or 300
 	for _ = 1, 3 do
-		waitUserIdle(1.5)
+		waitUserIdle(0.8)
 		tap("touchU", cx, cy, CFG.tapHold)
 		task.wait(CFG.tapGap)
 		if not lootVisible() then break end
 	end
-	if lootVisible() then waitUserIdle(1.5); tap("touchU", cx, cy, CFG.tapHold + 0.01) end
+	if lootVisible() then waitUserIdle(0.8); tap("touchG", cx, cy, CFG.tapHold + 0.01) end
 	-- 手机端不发鼠标事件：合成鼠标会让游戏把输入模式切成键鼠，导致触屏视角/摇杆失效
-	if lootVisible() and not UIS.TouchEnabled then tap("mouse", cx, cy, 0.07) end
+	-- 触摸都点不掉时才用鼠标兜底（保证不卡在收鱼页），点完立即补抬起
+	if lootVisible() then tap("mouse", cx, cy, 0.07); endTouch(cx, cy) end
 	task.wait(CFG.collectDelay)
 	return true
 end
