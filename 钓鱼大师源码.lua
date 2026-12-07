@@ -1024,6 +1024,28 @@ local function lootVisible()
 end
 
 local tapDown  -- 当前按下未抬起的合成输入：{kind,x,y}；被中断时由 releaseInputs 补抬起
+-- 记录玩家真实手指：玩家正在拖视角时，脚本不往屏幕中心打合成触摸（会打断/抢占视角拖动）
+local realTouch, inputConns = {}, {}
+inputConns[#inputConns + 1] = UIS.InputBegan:Connect(function(io)
+	if io.UserInputType == Enum.UserInputType.Touch and not tapDown then realTouch[io] = os.clock() end
+end)
+inputConns[#inputConns + 1] = UIS.InputChanged:Connect(function(io)
+	if io.UserInputType == Enum.UserInputType.Touch and realTouch[io] and not tapDown then realTouch[io] = os.clock() end
+end)
+inputConns[#inputConns + 1] = UIS.InputEnded:Connect(function(io)
+	realTouch[io] = nil
+end)
+local function userTouching()
+	local now = os.clock()
+	for io, t in pairs(realTouch) do
+		if now - t > 3 then realTouch[io] = nil else return true end
+	end
+	return false
+end
+local function waitUserIdle(maxWait)
+	local t0 = os.clock()
+	while userTouching() and os.clock() - t0 < maxWait do task.wait(0.1) end
+end
 local function tap(kind, x, y, hold)
 	tapDown = { kind = kind, x = x, y = y }
 	pcall(function()
@@ -1061,12 +1083,14 @@ local function collect()
 	local cx = vp and math.floor(vp.X / 2) or 300
 	local cy = vp and math.floor(vp.Y / 2) or 300
 	for _ = 1, 3 do
+		waitUserIdle(1.5)
 		tap("touchU", cx, cy, 0.07)
 		task.wait(0.14)
 		if not lootVisible() then break end
 	end
-	if lootVisible() then tap("touchG", cx, cy, 0.08) end
-	if lootVisible() then tap("mouse", cx, cy, 0.07) end
+	if lootVisible() then waitUserIdle(1.5); tap("touchG", cx, cy, 0.08) end
+	-- 手机端不发鼠标事件：合成鼠标会让游戏把输入模式切成键鼠，导致触屏视角/摇杆失效
+	if lootVisible() and not UIS.TouchEnabled then tap("mouse", cx, cy, 0.07) end
 	task.wait(CFG.collectDelay)
 	return true
 end
@@ -1288,7 +1312,8 @@ local AVOID = {
 	speed = 95,        -- 水平/斜向巡航速度 studs/s
 	sampleStep = 8,    -- 沿途采样间距
 	clearance = 3,     -- 越过障碍物的额外净空
-	timeout = 8,       -- 单次平移最长耗时，超时直接落到终点
+	timeout = 8,       -- 单次平移最短超时（实际按距离/速度自动放宽）
+	sellSpeed = 40,    -- 卖鱼平移速度 studs/s（比任务靠近更慢更稳）
 	ignoreGroundNormalY = 0.5,
 }
 local _glideHrp  -- 正在被锚定的 HRP（卸载时兜底解除）
@@ -1415,6 +1440,8 @@ local function glideTo(dest, opts)
 		return pts[#pts]
 	end
 
+	local speed = tonumber(opts.speed) or AVOID.speed
+	local maxT = math.max(AVOID.timeout, total / math.max(speed, 5) * 1.6 + 2)
 	local arrived, aborted = false, false
 	pcall(function()
 		hrp.Anchored = true
@@ -1425,10 +1452,10 @@ local function glideTo(dest, opts)
 			if not alive() or not hrp.Parent then break end
 			if opts.abort and opts.abort() then aborted = true break end
 			local remain = total - travelled
-			if remain <= 0.05 or os.clock() - t0 > AVOID.timeout then arrived = true break end
+			if remain <= 0.05 or os.clock() - t0 > maxT then arrived = true break end
 			-- 起步/收尾缓动，中段匀速
 			local k = math.clamp(math.min(travelled + 3, remain + 1) / 14, 0.25, 1)
-			travelled = math.min(total, travelled + AVOID.speed * k * dt)
+			travelled = math.min(total, travelled + speed * k * dt)
 			hrp.CFrame = CFrame.new(posAt(travelled)) * rot
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.AssemblyAngularVelocity = Vector3.zero
@@ -1449,6 +1476,33 @@ AVOID.release = function()
 	local h = _glideHrp
 	_glideHrp = nil
 	if h then pcall(function() h.Anchored = false end) end
+end
+
+-- 一键解锁：释放残留输入/锚定、关对话框、恢复相机类型与角色状态、退出游戏内钓鱼态。
+-- 在停钓、任务/卖鱼结束、守护检测到相机被锁时调用；也有“解锁视角”按钮。
+local lastJobEnd = 0
+local function unlockView(why)
+	lastJobEnd = os.clock()
+	pcall(releaseInputs)
+	pcall(function() AVOID.release() end)
+	pcall(function() if dialogueOpen() then closeDialogue() end end)
+	local char = me.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	pcall(function()
+		local cam = WS.CurrentCamera
+		if cam and cam.CameraType ~= Enum.CameraType.Custom and not (hum and hum.SeatPart) then cam.CameraType = Enum.CameraType.Custom end
+		if cam and hum and cam.CameraSubject ~= hum and not hum.SeatPart then cam.CameraSubject = hum end
+	end)
+	pcall(function() UIS.MouseBehavior = Enum.MouseBehavior.Default end)
+	pcall(function()
+		if hum then hum.PlatformStand = false; hum.AutoRotate = true end
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp and hrp.Anchored then hrp.Anchored = false end
+	end)
+	if not state.active then
+		local st = getState()
+		if st == "Throwing" or st == "Waiting" or st == "FirstPull" or st == "Reeling" then pcall(giveUpFishing) end
+	end
 end
 
 local function approachNPC(npc, maxDist)
@@ -1639,6 +1693,7 @@ local function questJob(startDelay, fn)
 			notify("任务流程异常，已自动恢复", 3)
 		end
 		pcall(closeDialogue)  -- 流程无论成败，都不能把对话框留在屏幕上
+		pcall(unlockView, "quest")
 		state.pausedByQuest = false
 		state.busyJob = nil
 		quest.busy = false
@@ -2862,14 +2917,14 @@ local function sellAllFish(immediate)
 		local returnCF = hrp.CFrame
 		local function returnToOrigin()
 			if not hrp or not hrp.Parent then return end
-			glideTo(groundDest(returnCF.Position))
+			glideTo(groundDest(returnCF.Position), { speed = AVOID.sellSpeed })
 		end
 		-- 平滑靠近到 8 米（鱼贩 12 米内才认 sell），途中被任务抢占则中止
 		do
 			local away = Vector3.new(hrp.Position.X - nh.Position.X, 0, hrp.Position.Z - nh.Position.Z)
 			if away.Magnitude < 0.1 then away = Vector3.new(0, 0, 1) end
 			local destS = groundDest(nh.Position + away.Unit * 8, npc)
-			glideTo(destS, { ignore = npc, abort = function() return state.sellAbort end })
+			glideTo(destS, { ignore = npc, speed = AVOID.sellSpeed, abort = function() return state.sellAbort end })
 			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
 		end
 		task.wait(0.3)
@@ -2910,6 +2965,7 @@ local function sellAllFish(immediate)
 			notify("卖鱼流程异常，已自动恢复", 3)
 		end
 		if state.busyJob == "sell" then pcall(closeDialogue) end  -- 仍持有作业锁才清对话，避免误关任务对话
+		pcall(unlockView, "sell")
 		restoreAfterSell()
 	end)
 	return true
@@ -2949,6 +3005,11 @@ ugP:AddToggle("FpsBoost", {
 			notify(FPS.off())
 		end
 	end,
+})
+ugP:AddButton({
+	Text = "解锁视角 / 清除卡死",
+	Tooltip = "视角或移动被锁时点一下：释放残留触摸/锚定、关对话框、恢复相机、退出钓鱼态",
+	Func = function() unlockView("manual"); notify("已尝试解锁视角") end,
 })
 ugP:AddToggle("AntiAfk", {
 	Text = "防掉线",
@@ -3018,6 +3079,17 @@ sgLeft:AddSlider("AutoSellInterval", {
 		sellCfg.nextAt = os.time() + sellCfg.intervalMin * 60
 	end,
 })
+sgLeft:AddSlider("SellGlideSpeed", {
+	Text = "卖鱼平移速度",
+	Default = AVOID.sellSpeed,
+	Min = 10,
+	Max = 95,
+	Rounding = 0,
+	Compact = false,
+	Suffix = " 格/秒",
+	Tooltip = "卖鱼时走向鱼贩/回原位的速度，越小越慢越稳。",
+	Callback = function(v) AVOID.sellSpeed = math.clamp(tonumber(v) or 40, 10, 95) end,
+})
 sgLeft:AddButton({ Text = "立即卖鱼（等这轮钓完）", Func = function() sellAllFish(false) end })
 sgLeft:AddButton({ Text = "立即卖出（马上卖/强退当前轮）", Func = function() sellAllFish(true) end })
 local sellStatusLbl = addWrapLabel(sgRight, "库存：0 条")
@@ -3033,6 +3105,7 @@ local function cleanupAll()
 	AFK.off()
 	FPS.off()
 	AVOID.release()
+	for _, c in ipairs(inputConns) do pcall(function() c:Disconnect() end) end
 	WU_BAR.destroy()
 end
 -- 重复执行 / 手动卸载：连旧窗口一起关掉，避免出现两个界面
@@ -3054,7 +3127,7 @@ local function setLbl(lbl, txt)
 	lblCache[lbl] = txt
 	pcall(function() lbl:SetText(txt) end)
 end
-local sellRetryAt, dlgSince = 0, nil
+local sellRetryAt, dlgSince, camBadSince = 0, nil, nil
 task.spawn(function()
 	while alive() do
 		local okTick, errTick = pcall(function()
@@ -3094,6 +3167,23 @@ task.spawn(function()
 			if os.clock() - dlgSince > 8 then dlgSince = nil; task.spawn(closeDialogue) end
 		else
 			dlgSince = nil
+		end
+		-- 视角被锁守护：自动钓鱼中/任务卖鱼刚结束 20s 内，若相机被留在非 Custom 且游戏已回到空闲态超过 4s，自动解锁
+		if (state.active or os.clock() - lastJobEnd < 20) and not state.busyJob and not state.selling and not quest.busy and not nav.active then
+			local cam = WS.CurrentCamera
+			local hum = me.Character and me.Character:FindFirstChildOfClass("Humanoid")
+			local st = getState()
+			local idle = (st == "Idle" or st == "Idling" or st == "?")
+			local bad = cam and cam.CameraType ~= Enum.CameraType.Custom and not (hum and hum.SeatPart)
+			if bad and idle and not dialogueOpen() then
+				camBadSince = camBadSince or os.clock()
+				if os.clock() - camBadSince > 4 then
+					camBadSince = nil
+					pcall(unlockView, "watchdog")
+				end
+			else
+				camBadSince = nil
+			end
 		end
 		if sellStatusLbl then
 			local txt = string.format("当前库存：%d 条\n库存达标：%s（≥ %d）\n定时卖出：%s",
