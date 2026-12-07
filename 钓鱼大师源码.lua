@@ -1613,6 +1613,25 @@ local function approachNPC(npc, maxDist)
 	return alive() and (hrp.Position - nh.Position).Magnitude <= maxDist + 2
 end
 
+-- 读取当前任务难度：Quests GUI 的 Label 形如 "Volcanic Island: Easy"。
+-- 优先用显示的难度续接，尊重玩家在任务界面选的 Easy/Medium/Hard。
+local function currentQuestDifficulty()
+	local qg = me.PlayerGui and me.PlayerGui:FindFirstChild("Quests")
+	if not qg then return nil end
+	for _, d in ipairs(qg:GetDescendants()) do
+		if d:IsA("TextLabel") then
+			local ok, x = pcall(function() return d.Text end)
+			if ok and type(x) == "string" then
+				local low = x:lower()
+				if low:find("medium") then return "Medium" end
+				if low:find("hard") then return "Hard" end
+				if low:find("easy") then return "Easy" end
+			end
+		end
+	end
+	return nil
+end
+
 local function acceptCurrentQuest()
 	local hrp0 = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
 	local returnCF = hrp0 and hrp0.CFrame or nil
@@ -1635,7 +1654,7 @@ local function acceptCurrentQuest()
 
 	local f = me.PlayerGui:FindFirstChild("Dialogue") and me.PlayerGui.Dialogue:FindFirstChild("Frame")
 	local okv, vis = pcall(function() return f and f.Visible end)
-	local reuse = okv and vis and (hasOpt("Easy") or hasOpt("Medium") or hasOpt("Let's Go") or hasOpt("Lets go"))
+	local reuse = okv and vis and (hasOpt("Easy") or hasOpt("Medium") or hasOpt("Hard") or hasOpt("Let's Go") or hasOpt("Lets go"))
 	if okv and vis and not reuse then
 		for _, o in ipairs({ "Back", "Not yet.", "OK", "Abandon" }) do clickDialogueOption(o) end
 		task.wait(0.5)
@@ -1688,16 +1707,16 @@ local function acceptCurrentQuest()
 		returnSpot()
 		return false
 	end
+	-- 跟随当前任务难度：读取 Quests GUI 显示的难度（玩家选的），续接时选同一个。
+	-- 读不到才回退到 CFG.questDifficulty。
+	local wantDiff = currentQuestDifficulty() or CFG.questDifficulty
 	if hasOpt("Easy") or hasOpt("Medium") or hasOpt("Hard") then
-		if not waitClickOption(CFG.questDifficulty, 8) then
-			-- 难度点失败时再兜底点一次 Let's Go
-			if waitClickOption("Let's Go", 3) or waitClickOption("Let's go", 2) then
-				notify("任务已重复接取 (Let's Go)", 3)
-				task.wait(0.35)
-				returnSpot()
-				return true
-			end
-			notify("接任务失败：无难度选项", 3)
+		if not hasOpt(wantDiff) then
+			-- 当前显示难度不在选项里，尝试其他存在的难度（尊重玩家选择优先）
+			wantDiff = hasOpt("Medium") and "Medium" or (hasOpt("Hard") and "Hard" or "Easy")
+		end
+		if not waitClickOption(wantDiff, 8) then
+			notify("难度 " .. wantDiff .. " 点击失败，本次跳过", 3)
 			returnSpot()
 			return false
 		end
@@ -1723,7 +1742,7 @@ local function acceptCurrentQuest()
 			waitClickOption("Let's Go", 5)
 			waitClickOption("Let's go", 2)
 		end
-		notify("新任务已接取 (" .. CFG.questDifficulty .. ")", 3)
+		notify("新任务已接取 (" .. wantDiff .. ")", 3)
 		task.wait(0.25)
 		returnSpot()
 		return true
