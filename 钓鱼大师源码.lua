@@ -1946,10 +1946,13 @@ local function autoLoop(myRun)
 			if not eq then
 				state.phase = "装杆"
 				if not equipRod() then
-					notify("自动钓鱼停止：无可用鱼竿")
-					state.active = false
-					state.wanted = false
-					break
+					-- 开着自动钓鱼就一直尝试：找不到鱼竿不再自行关停，3s 后重试（提示限频）
+					if os.clock() - (state.noRodNotify or 0) > 30 then
+						state.noRodNotify = os.clock()
+						notify("找不到可用鱼竿，持续重试中…", 3)
+					end
+					task.wait(3)
+					continue
 				end
 			end
 
@@ -2096,9 +2099,9 @@ local function loopMain(myRun)
 		warn("[钓鱼大师] 自动钓鱼异常:", err)
 		pcall(releaseInputs)
 		if errs >= 5 then
+			-- 多次异常也不放弃意愿：本线程退出，由守护在开关仍开着时自动重新启动
 			state.active = false
-			state.wanted = false
-			notify("自动钓鱼多次异常，已停止", 4)
+			notify("自动钓鱼多次异常，稍后自动重启", 4)
 			break
 		end
 		task.wait(1)
@@ -3240,6 +3243,7 @@ local function setLbl(lbl, txt)
 	pcall(function() lbl:SetText(txt) end)
 end
 local sellRetryAt, dlgSince, camBadSince = 0, nil, nil
+local superAt, superFails, zombieSince = 0, 0, nil
 task.spawn(function()
 	while alive() do
 		local okTick, errTick = pcall(function()
@@ -3309,10 +3313,30 @@ task.spawn(function()
 			if state.busyJob == "quest" then txt = txt .. "\n[任务作业中·卖鱼让位]" end
 			setLbl(sellStatusLbl, txt)
 		end
-		-- 被任务/错误自动停止时同步开关显示
-		if fishToggle.Value ~= state.active and not state.pausedByQuest and not state.busyJob
-			and not state.selling and not state.starting and os.clock() - state.lastToggle > 1.5 then
-			pcall(function() fishToggle:SetValue(state.active) end)
+		-- 钓鱼守护：以“自动钓鱼”开关为准。开关开着就必须一直尝试钓鱼——
+		-- 被手动打断、循环异常退出、找不到鱼竿等都会自动重启（退避 2s→15s）；
+		-- 只有 卖鱼/任务/导航 等需要继续的操作期间才让位，结束后继续钓。
+		if fishToggle.Value == true then
+			if state.active then
+				superFails = 0
+				if state.loops == 0 and not state.starting then  -- 僵尸态：标记为开着但线程已死
+					zombieSince = zombieSince or os.clock()
+					if os.clock() - zombieSince > 3 then zombieSince = nil; state.active = false end
+				else
+					zombieSince = nil
+				end
+			else
+				zombieSince = nil
+				if not state.starting and state.loops == 0 and not state.pausedByQuest and not state.busyJob
+					and not state.selling and not quest.busy and not nav.active and isAliveChar()
+					and os.clock() - state.lastToggle > 1.5 and os.clock() >= superAt then
+					superFails = superFails + 1
+					superAt = os.clock() + math.min(2 * superFails, 15)
+					task.spawn(startAuto, true)
+				end
+			end
+		else
+			superFails, zombieSince = 0, nil
 		end
 		end)
 		if not okTick then warn("[钓鱼大师] 状态刷新异常:", errTick) end
