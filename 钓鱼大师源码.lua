@@ -441,7 +441,7 @@ do
 	local function theme(Lib)
 		pcall(function()
 			Lib.Scheme.FontColor = Color3.fromRGB(215, 215, 222)
-			Lib.Scheme.AccentColor = Color3.fromRGB(108, 128, 168)
+			Lib.Scheme.AccentColor = Color3.fromRGB(72, 72, 80)
 			Lib.Scheme.OutlineColor = Color3.fromRGB(64, 64, 72)
 			Lib:UpdateColorsUsingRegistry()
 			Lib:SetFont(Enum.Font.Ubuntu)
@@ -502,6 +502,57 @@ do
 		end))
 		Lib:OnUnload(function() pcall(function() fx:Destroy() end) end)
 	end
+	local function ios(Lib, Win)
+		local main = Win.MainFrame
+		if not main then return end
+		local EASE = TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+		local rest = main.Position
+		local function pop()
+			rest = main.Position
+			main.Position = rest + UDim2.fromOffset(0, 18)
+			TweenService:Create(main, EASE, { Position = rest }):Play()
+		end
+		pop()
+		Lib:GiveSignal(main:GetPropertyChangedSignal("Visible"):Connect(function()
+			if main.Visible then pop() end
+		end))
+		local seen, last = {}, nil
+		Lib:GiveSignal(RunService.Heartbeat:Connect(function()
+			local tab = Lib.ActiveTab
+			if tab == last then return end
+			local first = last == nil
+			last = tab
+			local c = tab and (tab.Container or tab.Frame)
+			if first or not c or not c:IsA("GuiObject") then return end
+			seen[c] = seen[c] or c.Position
+			c.Position = seen[c] + UDim2.fromOffset(0, 10)
+			TweenService:Create(c, TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = seen[c] }):Play()
+		end))
+		local orig = setmetatable({}, { __mode = "k" })
+		local function hook(b)
+			if orig[b] ~= nil then return end
+			orig[b] = false
+			b.InputBegan:Connect(function(io)
+				local t = io.UserInputType
+				if (t == Enum.UserInputType.Touch or t == Enum.UserInputType.MouseButton1) and b.BackgroundTransparency < 1 then
+					orig[b] = orig[b] or b.BackgroundColor3
+					TweenService:Create(b, TweenInfo.new(0.08), { BackgroundColor3 = orig[b]:Lerp(Color3.new(1, 1, 1), 0.16) }):Play()
+				end
+			end)
+			b.InputEnded:Connect(function()
+				if orig[b] then
+					TweenService:Create(b, TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { BackgroundColor3 = orig[b] }):Play()
+					orig[b] = false
+				end
+			end)
+		end
+		for _, d in ipairs(main:GetDescendants()) do
+			if d:IsA("TextButton") then hook(d) end
+		end
+		Lib:GiveSignal(main.DescendantAdded:Connect(function(d)
+			if d:IsA("TextButton") then hook(d) end
+		end))
+	end
 	function WU_BG.apply(Lib, Win)
 		theme(Lib)
 		pcall(function() WU_BAR.make(Lib, Win) end)
@@ -528,6 +579,7 @@ do
 	function WU_BG.tab(Lib, Win)
 		pcall(function() sweep(Win) end)
 		pcall(function() tabFx(Lib) end)
+		pcall(function() ios(Lib, Win) end)
 		pcall(function()
 			local main = Win.MainFrame
 			if not main then return end
