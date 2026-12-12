@@ -657,7 +657,7 @@ local CFG = {
 	autoRepeatQuest = false,
 	autoQTE = false,
 	questDifficulty = "Easy",
-	autoLock = { enabled = false, tier = 1, customWeight = 1000 },
+	autoLock = { enabled = false, tier = 1, customWeight = 1000, lockQuest = false },
 }
 local SPEED = {
 	safe = { collectDelay = 0.35, tick = 0.1, loopGap = 0.25, pollGap = 0.2, tapHold = 0.07, tapGap = 0.14,
@@ -1135,7 +1135,62 @@ local function lockFish(all)
 	end
 	return n
 end
+local function parseQuestRequiredFish()
+	local reqs, seen = {}, {}
+	local qg = me.PlayerGui and me.PlayerGui:FindFirstChild("Quests")
+	if not qg then return reqs end
+	for _, d in ipairs(qg:GetDescendants()) do
+		if d:IsA("TextLabel") then
+			local ok, raw = pcall(function() return d.Text end)
+			if ok and type(raw) == "string" and raw:lower():find("required fish") then
+				local text = raw:gsub("<[^>]+>", "")
+				local name = text:match("Required fish:%s*(.-)%s*%(")
+				local minW = tonumber(((text:match("over%s*([%d,]+)%s*kg") or ""):gsub(",", "")))
+				if name and minW then
+					local id = name:lower():gsub("%s+", "_")
+					local key = id .. "@" .. minW
+					if not seen[key] then
+						seen[key] = true
+						reqs[#reqs + 1] = { id = id, name = name, minWeight = minW }
+					end
+				end
+			end
+		end
+	end
+	return reqs
+end
+local function lockQuestFish()
+	local reqs = parseQuestRequiredFish()
+	local bp = me:FindFirstChild("Backpack")
+	if not bp or #reqs == 0 then return 0, reqs end
+	local fish = {}
+	for _, t in ipairs(bp:GetChildren()) do
+		local uid, id = t:GetAttribute("uid"), t:GetAttribute("id")
+		if uid and id then
+			fish[#fish + 1] = { uid = uid, id = tostring(id):lower(), w = tonumber(t:GetAttribute("weight")) or 0 }
+		end
+	end
+	local locked = 0
+	for _, r in ipairs(reqs) do
+		local done, best = false, nil
+		for _, f in ipairs(fish) do
+			if f.id == r.id and f.w >= r.minWeight then
+				if LOCKED[f.uid] then done = true break end
+				if not best or f.w < best.w then best = f end
+			end
+		end
+		if not done and best and lockFishByUid(best.uid) then
+			LOCKED[best.uid] = true
+			locked = locked + 1
+		end
+	end
+	return locked, reqs
+end
 local function autoLockNewFish()
+	if CFG.autoLock.lockQuest then
+		local nq = lockQuestFish()
+		if nq > 0 then notify("已锁定 " .. nq .. " 条任务要求的鱼", 3) end
+	end
 	if not CFG.autoLock.enabled then return end
 	local n = lockFish(false)
 	if n > 0 then notify("已自动锁定 " .. n .. " 条", 3) end
@@ -2907,6 +2962,19 @@ gLock:AddSlider("AutoLockCustomWeight", {
 })
 gLock:AddButton({ Text = "锁定背包全部鱼", Func = function()
 	notify("已锁定 " .. lockFish(true) .. " 条", 3)
+end })
+gLock:AddToggle("AutoLockQuestFish", {
+	Text = "自动锁任务要求的鱼",
+	Default = false,
+	Tooltip = "按任务的 Required fish 要求，每条要求只锁一条符合的鱼",
+	Callback = function(v)
+		CFG.autoLock.lockQuest = (v == true)
+		if v then lockQuestFish() end
+	end,
+})
+gLock:AddButton({ Text = "立即锁任务要求的鱼", Func = function()
+	local n, req = lockQuestFish()
+	notify("任务要求 " .. #req .. " 条 · 新锁 " .. n .. " 条", 4)
 end })
 
 local gIsland = tabNav:AddLeftGroupbox("岛屿")
