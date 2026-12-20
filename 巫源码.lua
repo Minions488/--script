@@ -34,7 +34,7 @@ local Config = {
 	UI = { text = 13 },
 	Perf = { interval = 0.5, light = 2 },
 	Categories = { "基础功能", "移动功能", "视觉", "战斗", "自动化", "实用工具", "服务器", "独立项目", "游戏脚本", "其他功能" },
-	-- 分类 → 图标（Lucide 名称；库里找不到会自动显示首字母）
+	-- 分类 → Aether 图标（Lucide 名称；库里找不到会自动显示首字母）
 	Icons = { ["基础功能"] = "user", ["移动功能"] = "move", ["视觉"] = "eye", ["战斗"] = "crosshair", ["自动化"] = "bot", ["实用工具"] = "wrench", ["服务器"] = "server", ["独立项目"] = "box", ["游戏脚本"] = "gamepad-2", ["其他功能"] = "layers" },
 	Notify = { dur = { info = 3, success = 2.5, warn = 4, error = 6 } },
 	Status = { ok = RGB(92, 184, 128), warn = RGB(242, 184, 72), err = RGB(244, 96, 96), dim = RGB(150, 156, 170) },
@@ -124,7 +124,7 @@ local Lib, Settings, UI, Notify, Features, Perf
 
 local function corner(inst, r) return new("UICorner", { CornerRadius = UDim.new(0, r or 4) }, inst) end
 
--- ===================== 4. 适配层：把"通知 / 确认框 / HUD"接到 OasisUI =====================
+-- ===================== 4. 适配层：把"通知 / 确认框 / HUD"接到 Aether =====================
 Settings = { data = { features = {}, lightRender = false } }
 
 Notify = { last = nil, dead = false }
@@ -161,7 +161,7 @@ function UI.Confirm(title, msg, onYes, opts)
 	end)
 	if not ok then warn("[巫 script] 确认框失败：" .. tostring(err)) end
 end
--- 屏幕小标签（帧率 / 时间）挂在自己的 ScreenGui 上，和 OasisUI 互不影响
+-- 屏幕小标签（帧率 / 时间）挂在自己的 ScreenGui 上，和 Aether 互不影响
 function UI.guiParent()
 	local ok, h = pcall(function() return gethui and gethui() end)
 	if ok and h then return h end
@@ -196,12 +196,7 @@ function Perf.start()
 		if Perf.acc >= iv then
 			Perf.fps = Perf.frames / Perf.acc
 			Perf.frames, Perf.acc = 0, 0
-			if Perf.pingItem == nil then
-				local okItem, item = pcall(function() return game:GetService("Stats").Network.ServerStatsItem["Data Ping"] end)
-				Perf.pingItem = okItem and item or false
-			end
-			local ok, v = false, nil
-			if Perf.pingItem then ok, v = pcall(Perf.pingItem.GetValue, Perf.pingItem) end
+			local ok, v = pcall(function() return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue() end)
 			Perf.ping = ok and tonumber(v) or nil
 			for fn in pairs(Perf.subs) do pcall(fn) end
 		end
@@ -3301,19 +3296,10 @@ Main.langs = {
 }
 Main.lang = "zh"
 Main.langItems = {}
--- 语言字典懒加载：只在第一次用到某语言时才构建那一份表（启动时不再一次性建出 7 种语言、约 50KB 的表）
-local function lazyDict(name: string): (string, () -> any) -> ()
-	local src = {}
-	Main[name] = setmetatable({}, { __index = function(t, k)
-		local f = rawget(src, k)
-		if f then src[k] = nil local v = f() rawset(t, k, v) return v end
-		return nil
-	end })
-	return function(id: string, f: () -> any) src[id] = f end
-end
+Main.langDict = {}
 -- 2.6.x：界面文案多语言字典（键为中文原文；@xxx 为长段落）
-local DEF_langDict = lazyDict("langDict")
-DEF_langDict("en", function() return {
+Main.langDict = {}
+Main.langDict["en"] = {
   ["欢迎"] = "Welcome",
   ["基础功能"] = "Basic",
   ["移动功能"] = "Movement",
@@ -3380,8 +3366,8 @@ DEF_langDict("en", function() return {
   ["@features"] = "55+ features across 10 categories: Basic, Movement, Visuals, Combat, Automation, Utilities, Server, Standalone and Game Scripts. Every module is natively rewritten and tested; modules with settings expand extra options.",
   ["@tips"] = "Press RightShift to show / hide the window, or tap the floating ball. In Settings you can switch 9 themes and fonts (including the pixel font) and tune transparency, radius and animation speed; your layout is saved automatically in the WuScript folder.",
   ["@update"] = "2.6.3: welcome page pinned on top and opened by default; single-column layout — intro, W Logo, changelog and contact; only the optimized W Logo sticker is kept; new Profile tab (3D avatar / my profile / friends); adaptive columns when resizing; 7 languages and pixel font.",
-} end)
-DEF_langDict("th", function() return {
+}
+Main.langDict["th"] = {
   ["欢迎"] = "ยินดีต้อนรับ",
   ["基础功能"] = "พื้นฐาน",
   ["移动功能"] = "การเคลื่อนที่",
@@ -3448,8 +3434,8 @@ DEF_langDict("th", function() return {
   ["@features"] = "ฟีเจอร์ 55+ รายการใน 10 หมวด: พื้นฐาน การเคลื่อนที่ ภาพ การต่อสู้ อัตโนมัติ เครื่องมือ เซิร์ฟเวอร์ โมดูลแยก และสคริปต์เกม ทุกโมดูลเขียนใหม่และทดสอบแล้ว โมดูลที่มีการตั้งค่าจะแสดงตัวเลือกเพิ่มเติม",
   ["@tips"] = "กด RightShift เพื่อแสดง/ซ่อนหน้าต่าง หรือแตะลูกกลมลอย ในหน้าตั้งค่าสามารถสลับ 9 ธีมและฟอนต์ (รวมฟอนต์พิกเซล) ปรับความโปร่งใส มุมโค้ง และความเร็วแอนิเมชัน การตั้งค่าจะบันทึกอัตโนมัติในโฟลเดอร์ WuScript",
   ["@update"] = "2.6.3: หน้าแรกอยู่บนสุดและเปิดอัตโนมัติ เลย์เอาต์คอลัมน์เดียว: แนะนำ → โลโก้ W → อัปเดตและติดต่อ เก็บเฉพาะสติกเกอร์ W Logo; เพิ่มแท็บของฉัน (ร่าง 3D / ข้อมูล / เพื่อน); คอลัมน์ปรับตามขนาดหน้าต่าง; 7 ภาษาและฟอนต์พิกเซล",
-} end)
-DEF_langDict("vi", function() return {
+}
+Main.langDict["vi"] = {
   ["欢迎"] = "Chào mừng",
   ["基础功能"] = "Cơ bản",
   ["移动功能"] = "Di chuyển",
@@ -3516,8 +3502,8 @@ DEF_langDict("vi", function() return {
   ["@features"] = "55+ tính năng trong 10 nhóm: Cơ bản, Di chuyển, Hình ảnh, Chiến đấu, Tự động, Tiện ích, Máy chủ, Dự án riêng và Script game. Mọi mô-đun đều được viết lại và kiểm thử; mô-đun có cài đặt sẽ mở thêm tùy chọn.",
   ["@tips"] = "Nhấn RightShift để ẩn/hiện cửa sổ, hoặc chạm quả bóng nổi. Trong Cài đặt có thể đổi 9 chủ đề và phông chữ (gồm phông pixel), chỉnh độ trong suốt, bo góc và tốc độ hoạt ảnh; cấu hình tự lưu vào thư mục WuScript.",
   ["@update"] = "2.6.3: trang chào mừng đặt trên cùng và mở mặc định; bố cục một cột — giới thiệu, W Logo, cập nhật và liên hệ; chỉ giữ sticker W Logo đã tối ưu; thêm tab Của tôi (3D / thông tin / bạn bè); cột tự thích ứng khi đổi kích thước; 7 ngôn ngữ và phông pixel.",
-} end)
-DEF_langDict("ja", function() return {
+}
+Main.langDict["ja"] = {
   ["欢迎"] = "ホーム",
   ["基础功能"] = "基本機能",
   ["移动功能"] = "移動",
@@ -3584,8 +3570,8 @@ DEF_langDict("ja", function() return {
   ["@features"] = "10 カテゴリ・55 以上の機能を搭載：基本、移動、視覚、戦闘、自動化、ツール、サーバー、独立項目、ゲームスクリプト。すべてのモジュールはネイティブに書き直しテスト済み。設定のあるモジュールは追加オプションを展開します。",
   ["@tips"] = "RightShift でウィンドウを表示/非表示、または画面上のフローティングボールをタップ。設定で 9 テーマとフォント（ピクセルフォント含む）を切替、透明度・角丸・アニメーション速度を調整できます。設定は WuScript フォルダに自動保存されます。",
   ["@update"] = "2.6.3: ホームを最上部に固定し起動時に表示。単一カラム構成（紹介 → W ロゴ → 更新・連絡先）。最適化した W ロゴステッカーのみ残しました。「マイページ」タブ（3D アバター / プロフィール / フレンド）を追加。ウィンドウの大きさで列数が自動調整。7 言語とピクセルフォントに対応。",
-} end)
-DEF_langDict("ko", function() return {
+}
+Main.langDict["ko"] = {
   ["欢迎"] = "환영",
   ["基础功能"] = "기본 기능",
   ["移动功能"] = "이동",
@@ -3652,8 +3638,8 @@ DEF_langDict("ko", function() return {
   ["@features"] = "10개 카테고리 55개 이상 기능: 기본, 이동, 시각, 전투, 자동화, 유틸리티, 서버, 독립 프로젝트, 게임 스크립트. 모든 모듈은 네이티브로 재작성·검증되었고 설정이 있는 모듈은 추가 옵션을 펼칩니다.",
   ["@tips"] = "RightShift로 창을 표시/숨기거나 화면의 플로팅 볼을 탭하세요. 설정에서 9가지 테마와 글꼴(픽셀 글꼴 포함)을 바꾸고 투명도·모서리·애니메이션 속도를 조절할 수 있으며, 설정은 WuScript 폴더에 자동 저장됩니다.",
   ["@update"] = "2.6.3: 환영 페이지를 최상단에 고정하고 기본으로 열기; 단일 컬럼 레이아웃 — 소개 → W 로고 → 업데이트·연락처; 최적화된 W 로고 스티커만 유지; '내 정보' 탭 추가(3D 아바타 / 내 정보 / 친구); 창 크기에 따라 컬럼 자동 조절; 7개 언어와 픽셀 글꼴 지원.",
-} end)
-DEF_langDict("wy", function() return {
+}
+Main.langDict["wy"] = {
   ["欢迎"] = "迎",
   ["基础功能"] = "基本",
   ["移动功能"] = "行動",
@@ -3720,13 +3706,13 @@ DEF_langDict("wy", function() return {
   ["@features"] = "腳本內置五十五餘功能，分十類：基本、行動、觀視、戰、自動、器用、伺服、獨立、遊戲腳本。每項皆重寫而實測，帶設置者展其可調之參。",
   ["@tips"] = "按 RightShift 以顯隱主窗，亦可點屏上懸球以開。設置中可易九套主題與字體（含像素字），調通透、圓角、動速；配置自存於 WuScript 之冊。",
   ["@update"] = "2.6.3 更新：迎頁居首，開機即見；單列之局：上為介紹，中為 W 徽，下為更新與聯絡；唯留優化之 W 徽貼紙；增「吾身」一頁（三維形像、吾之資料、友朋）；窗之寬窄而列數自應；通七國之語，備像素字體。",
-} end)
-DEF_langDict("zh", function() return {
+}
+Main.langDict["zh"] = {
   ["@about"] = "欢迎使用 巫 script —— 一款面向 Roblox 的一体化辅助工具。界面基于 OasisUI 打造，支持 9 套主题以及字体、透明度、圆角、动画速度自由调节；所有功能模块默认关闭、按需开启，安全可控。",
   ["@features"] = "脚本内置 55+ 个功能，覆盖 10 大分类：基础功能、移动功能、视觉、战斗、自动化、实用工具、服务器、独立项目与游戏脚本。每个功能都经过原生重写与实测，带设置项的功能会展开更多可调参数。",
   ["@tips"] = "按 RightShift 显示或隐藏主窗口，也可以点击屏幕上的悬浮球打开界面。设置页可切换 9 套主题和字体（含像素字体），调整透明度、圆角与动画速度；配置自动保存到 WuScript 目录。",
   ["@update"] = "2.6.3 更新：欢迎页置顶并默认打开；单列布局：上方介绍、中间 W Logo、下方更新说明与联系方式；只保留优化后的 W Logo 贴纸；新增「我的」页签（3D 形象 / 我的资料 / 好友）；支持窗口缩放自适应列数、7 种语言与像素字体。",
-} end)
+}
 
 -- 设置页（OasisUI 自带文字）多语言：英文键 → 译文；en 直接用英文
 -- 全屏查看
@@ -3735,10 +3721,10 @@ for lang, word in pairs({ en = "Fullscreen", th = "เต็มจอ", vi = "To
 end
 if Main.langDict["zh"] then Main.langDict["zh"]["全屏查看"] = "全屏查看" end
 
-local DEF_settingsDict = lazyDict("settingsDict")
-DEF_settingsDict("en", function() return {
-} end)
-DEF_settingsDict("th", function() return {
+Main.settingsDict = {}
+Main.settingsDict["en"] = {
+}
+Main.settingsDict["th"] = {
   ["Settings"] = "การตั้งค่า",
   ["Search features"] = "ค้นหาฟีเจอร์",
   ["Favorites"] = "รายการโปรด",
@@ -3786,8 +3772,8 @@ DEF_settingsDict("th", function() return {
   ["Off"] = "ปิด",
   ["Profile"] = "โปรไฟล์",
   ["Keep"] = "คงไว้",
-} end)
-DEF_settingsDict("vi", function() return {
+}
+Main.settingsDict["vi"] = {
   ["Settings"] = "Cài đặt",
   ["Search features"] = "Tìm tính năng",
   ["Favorites"] = "Yêu thích",
@@ -3835,8 +3821,8 @@ DEF_settingsDict("vi", function() return {
   ["Off"] = "Tắt",
   ["Profile"] = "Trang cá nhân",
   ["Keep"] = "Giữ",
-} end)
-DEF_settingsDict("ja", function() return {
+}
+Main.settingsDict["ja"] = {
   ["Settings"] = "設定",
   ["Search features"] = "機能を検索",
   ["Favorites"] = "お気に入り",
@@ -3884,8 +3870,8 @@ DEF_settingsDict("ja", function() return {
   ["Off"] = "オフ",
   ["Profile"] = "プロフィール",
   ["Keep"] = "保持",
-} end)
-DEF_settingsDict("ko", function() return {
+}
+Main.settingsDict["ko"] = {
   ["Settings"] = "설정",
   ["Search features"] = "기능 검색",
   ["Favorites"] = "즐겨찾기",
@@ -3933,8 +3919,8 @@ DEF_settingsDict("ko", function() return {
   ["Off"] = "끄기",
   ["Profile"] = "프로필",
   ["Keep"] = "유지",
-} end)
-DEF_settingsDict("wy", function() return {
+}
+Main.settingsDict["wy"] = {
   ["Settings"] = "設置",
   ["Search features"] = "搜功能",
   ["Favorites"] = "所好",
@@ -3982,12 +3968,12 @@ DEF_settingsDict("wy", function() return {
   ["Off"] = "關",
   ["Profile"] = "個人資料",
   ["Keep"] = "持",
-} end)
+}
 Main.oasisI18nByLang = {}
 
 -- 2.6.x：功能名多语言字典
-local DEF_featDict = lazyDict("featDict")
-DEF_featDict("en", function() return {
+Main.featDict = {}
+Main.featDict["en"] = {
   ["行走速度"] = "Walk Speed",
   ["跳跃高度"] = "Jump Height",
   ["重力"] = "Gravity",
@@ -4062,8 +4048,8 @@ DEF_featDict("en", function() return {
   ["钓鱼大师"] = "Fishing Master",
   ["不要停下"] = "Don't Stop",
   ["离开同盟自动刷"] = "Leave Alliance Auto",
-} end)
-DEF_featDict("th", function() return {
+}
+Main.featDict["th"] = {
   ["行走速度"] = "ความเร็วเดิน",
   ["跳跃高度"] = "ความสูงกระโดด",
   ["重力"] = "แรงโน้มถ่วง",
@@ -4138,8 +4124,8 @@ DEF_featDict("th", function() return {
   ["钓鱼大师"] = "เซียนตกปลา",
   ["不要停下"] = "อย่าหยุด",
   ["离开同盟自动刷"] = "ออกจากพันธมิตรออโต้",
-} end)
-DEF_featDict("vi", function() return {
+}
+Main.featDict["vi"] = {
   ["行走速度"] = "Tốc độ đi",
   ["跳跃高度"] = "Độ cao nhảy",
   ["重力"] = "Trọng lực",
@@ -4214,8 +4200,8 @@ DEF_featDict("vi", function() return {
   ["钓鱼大师"] = "Bậc thầy câu cá",
   ["不要停下"] = "Đừng dừng lại",
   ["离开同盟自动刷"] = "Tự động rời liên minh",
-} end)
-DEF_featDict("ja", function() return {
+}
+Main.featDict["ja"] = {
   ["行走速度"] = "歩行速度",
   ["跳跃高度"] = "ジャンプ力",
   ["重力"] = "重力",
@@ -4290,8 +4276,8 @@ DEF_featDict("ja", function() return {
   ["钓鱼大师"] = "釣りマスター",
   ["不要停下"] = "止まるな",
   ["离开同盟自动刷"] = "同盟離脱自動",
-} end)
-DEF_featDict("ko", function() return {
+}
+Main.featDict["ko"] = {
   ["行走速度"] = "이동 속도",
   ["跳跃高度"] = "점프 높이",
   ["重力"] = "중력",
@@ -4366,8 +4352,8 @@ DEF_featDict("ko", function() return {
   ["钓鱼大师"] = "낚시 마스터",
   ["不要停下"] = "멈추지 마",
   ["离开同盟自动刷"] = "동맹 탈퇴 자동",
-} end)
-DEF_featDict("wy", function() return {
+}
+Main.featDict["wy"] = {
   ["行走速度"] = "行速",
   ["跳跃高度"] = "躍高",
   ["重力"] = "重力",
@@ -4442,7 +4428,7 @@ DEF_featDict("wy", function() return {
   ["钓鱼大师"] = "釣魚大師",
   ["不要停下"] = "勿停",
   ["离开同盟自动刷"] = "離盟自動",
-} end)
+}
 
 function Main.langName()
 	for _, l in ipairs(Main.langs) do
@@ -4768,35 +4754,6 @@ local function i18nText(o)
 	end
 end
 
--- 同一个界面只挂一个 DescendantAdded：新增节点合并到一次 defer，再依次交给各处理函数（汉化 / 文字锐化 / 箭头放大）
-local addedState = setmetatable({}, { __mode = "k" })
-function Main.onAdded(gui, name, fn)
-	local st = addedState[gui]
-	if not st then
-		st = { fns = {}, queue = {}, n = 0, busy = false }
-		addedState[gui] = st
-		gui.DescendantAdded:Connect(function(d)
-			st.n += 1
-			st.queue[st.n] = d
-			if st.busy then return end
-			st.busy = true
-			task.defer(function()
-				st.busy = false
-				local q, n = st.queue, st.n
-				st.queue, st.n = {}, 0
-				if not Main.alive then return end
-				for i = 1, n do
-					local node = q[i]
-					if node.Parent then
-						for _, h in pairs(st.fns) do pcall(h, node) end
-					end
-				end
-			end)
-		end)
-	end
-	st.fns[name] = fn
-end
-
 -- 文字被元素重新赋值（下拉选中、弹窗选项等）后也能再次汉化
 local function hookI18nText(o)
 	if o:GetAttribute("WuI18nHooked") then return end
@@ -4818,7 +4775,9 @@ function Main.i18nOasis(gui)
 	for _, d in ipairs(gui:GetDescendants()) do pcall(tr, d) end
 	if not gui:GetAttribute("WuI18nGui") then
 		gui:SetAttribute("WuI18nGui", true)
-		Main.onAdded(gui, "i18n", tr)
+		gui.DescendantAdded:Connect(function(d)
+			task.defer(function() pcall(tr, d) end)
+		end)
 	end
 end
 
@@ -4850,31 +4809,44 @@ end
 Main.textScale = 1.0
 Main.boldOn = true
 
+-- 判断文字是否使用像素字体（PressStart2P / Arcade）
+local function isPixelFontObj(o)
+	local fam = ""
+	pcall(function() fam = tostring(o.FontFace.Family) end)
+	if fam ~= "" and (string.find(fam, "PressStart2P", 1, true) or string.find(fam, "Arcade", 1, true)) then return true end
+	local ok, legacy = pcall(function() return o.Font end)
+	return ok and legacy == Enum.Font.Arcade
+end
+Main.isPixelFontObj = isPixelFontObj
+
 -- 2.6.0：不再记录/回写旧字体，避免覆盖主题里的字体下拉（切到 Nunito 等会被旧字体盖回去）
 local function styleOasisText(o)
 	if not (o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox")) then return end
 	if o:GetAttribute("WuBaseSize") == nil then o:SetAttribute("WuBaseSize", o.TextSize) end
 	local base = o:GetAttribute("WuBaseSize") or o.TextSize
-	o.TextSize = math.max(9, math.floor(base * (Main.textScale or 1.0) + 0.5))
+	local isPixel = isPixelFontObj(o)
+	local size = math.max(9, math.floor(base * (Main.textScale or 1.0) + 0.5))
+	-- 像素字体笔画块状，小字号容易糊：10 号及以下统一放大到 11 号
+	if isPixel and size <= 10 then size = 11 end
+	o.TextSize = size
+	if isPixel then
+		-- 像素字体本身笔画就很粗；再叠同色描边会糊成一团，所以保持无描边、清晰显示
+		if o:GetAttribute("WuFakeBold") then o:SetAttribute("WuFakeBold", nil) end
+		if o.TextStrokeTransparency < 0.95 then
+			pcall(function() o.TextStrokeTransparency = 1 end)
+		end
+		return
+	end
 	if Main.boldOn then
-		-- 全设备加粗：普通字族换 Bold 字重；像素字体没有粗体，用同色描边加粗
+		-- 全设备加粗：普通字族换 Bold 字重
 		local fam = ""
 		pcall(function() fam = tostring(o.FontFace.Family) end)
 		if fam ~= "" then
-			local isPixel = string.find(fam, "PressStart2P", 1, true) or string.find(fam, "Arcade", 1, true)
-			if isPixel then
-				o:SetAttribute("WuFakeBold", true)
-				pcall(function()
-					o.TextStrokeColor3 = o.TextColor3
-					o.TextStrokeTransparency = 0
-				end)
+			local ok, f = pcall(function() return Font.new(fam, Enum.FontWeight.Bold, Enum.FontStyle.Normal) end)
+			if ok and f then
+				pcall(function() o.FontFace = f end)
 			else
-				local ok, f = pcall(function() return Font.new(fam, Enum.FontWeight.Bold, Enum.FontStyle.Normal) end)
-				if ok and f then
-					pcall(function() o.FontFace = f end)
-				else
-					o.Font = Enum.Font.GothamBold
-				end
+				o.Font = Enum.Font.GothamBold
 			end
 		end
 	elseif o:GetAttribute("WuFakeBold") then
@@ -5238,6 +5210,7 @@ function Main.applyTextCrisp(gui)
 	if not gui or not Main.glassTextCrisp then return end
 	local function crisp(o)
 		if o:IsA("TextLabel") or o:IsA("TextButton") then
+			if isPixelFontObj(o) then return end
 			if o.TextStrokeTransparency > 0.9 then
 				o.TextStrokeColor3 = RGB(10, 14, 22)
 				o.TextStrokeTransparency = 0.62
@@ -5247,7 +5220,9 @@ function Main.applyTextCrisp(gui)
 	for _, d in ipairs(gui:GetDescendants()) do pcall(crisp, d) end
 	if not Main._crispHooked then
 		Main._crispHooked = true
-		Main.onAdded(gui, "crisp", function(d) if Main.glassTextCrisp then crisp(d) end end)
+		gui.DescendantAdded:Connect(function(d)
+			if Main.glassTextCrisp then pcall(crisp, d) end
+		end)
 	end
 end
 
@@ -5277,7 +5252,9 @@ function Main.enhanceControls(gui)
 	for _, d in ipairs(gui:GetDescendants()) do pcall(bumpChevron, d) end
 	if not Main._chevronHooked then
 		Main._chevronHooked = true
-		Main.onAdded(gui, "chevron", bumpChevron)
+		gui.DescendantAdded:Connect(function(d)
+			task.defer(function() if Main.alive then pcall(bumpChevron, d) end end)
+		end)
 	end
 end
 
@@ -5293,18 +5270,21 @@ function Main.enhanceTapTargets(gui)
 				local pill = card:FindFirstChild("Key", true)
 				if pill then pcall(function() pill:Destroy() end) end
 				if m.Toggleable then
-					-- 只有开关按钮能切换：禁用标题区点击
 					local header = card:FindFirstChild("Header")
+					-- 只有开关按钮能切换：禁用标题区点击
 					local hit = header and header:FindFirstChild("Hit")
 					if hit then hit.Visible = false end
-				end
-				-- 禁用开关行（Toggle 元素）的整行点击
-				for _, d in ipairs(card:GetDescendants()) do
-					if d:IsA("Frame") and d.Name == "Toggle" then
-						local hit = d:FindFirstChild("Hit")
-						if hit then hit.Visible = false end
+					-- 开关热区太小手机上点不动：放大点击区域（外观保持不变）
+					local sw = header and header:FindFirstChild("Switch", true)
+					if sw and sw.Parent and sw.Parent:IsA("TextButton") then
+						local btn = sw.Parent
+						btn.Size = UDim2.fromOffset(52, 40)
+						btn.ZIndex = 5
+						sw.AnchorPoint = Vector2.new(0.5, 0.5)
+						sw.Position = UDim2.fromScale(0.5, 0.5)
 					end
 				end
+				-- 注意：卡片内设置项的 Toggle 行（Hit）是库唯一的点击层，绝不能隐藏，否则设置开关点不动
 			end
 		end
 	end
@@ -5701,17 +5681,15 @@ function Main.enhanceOasis()
 		task.spawn(function()
 			while Main.alive do
 				task.wait(1.5)
-				if not Main.oasisPanel or Main.oasisPanel.Visible then
-					for _, d in ipairs(Main._dynDD or {}) do
-						pcall(function()
-							local vals = d.get()
-							local sig = table.concat(vals, "|")
-							if sig ~= d.sig then
-								d.sig = sig
-								d.el:Refresh(vals, true)
-							end
-						end)
-					end
+				for _, d in ipairs(Main._dynDD or {}) do
+					pcall(function()
+						local vals = d.get()
+						local sig = table.concat(vals, "|")
+						if sig ~= d.sig then
+							d.sig = sig
+							d.el:Refresh(vals, true)
+						end
+					end)
 				end
 			end
 		end)
@@ -6823,7 +6801,6 @@ function AvatarViewer.new(parent, height)
 	self.conn = RunService.RenderStepped:Connect(function(dt)
 		if not self.root or not self.root.Parent then return end
 		if not self.viewport.Visible then return end
-		if Main.oasisPanel and not Main.oasisPanel.Visible then return end
 		local now = os.clock()
 		if not self.dragging then
 			if math.abs(self.velYaw) > 0.0006 then
@@ -6840,8 +6817,6 @@ end
 
 function AvatarViewer:apply()
 	if not self.model or #self.parts == 0 then return end
-	if self._ly == self.yaw and self._lp == self.pitch and self._lz == self.zoom and self._lm == self.model then return end
-	self._ly, self._lp, self._lz, self._lm = self.yaw, self.pitch, self.zoom, self.model
 	local R = CFrame.Angles(0, self.yaw, 0) * CFrame.Angles(self.pitch, 0, 0)
 	local center = self.center
 	for _, p in ipairs(self.parts) do
@@ -7025,21 +7000,16 @@ local function buildWelcomeLogo(parent)
 	}, shine)
 
 	-- 漂浮 + 呼吸
-	-- （循环补间由引擎驱动，不再每 0.03 秒跑一次 Lua；关闭动画时暂停）
-	img.Position = UDim2.new(0.5, 0, 0.5, -3.2)
-	img.Rotation = -0.35
-	local floatTw = TweenService:Create(img, TweenInfo.new(2.24, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Position = UDim2.new(0.5, 0, 0.5, 3.2), Rotation = 0.35 })
-	floatTw:Play()
 	task.spawn(function()
+		local t0 = tick()
 		while wrap.Parent and Main.alive do
-			if Main.animOn == false then
-				if floatTw.PlaybackState == Enum.PlaybackState.Playing then floatTw:Pause() end
-			elseif floatTw.PlaybackState ~= Enum.PlaybackState.Playing then
-				floatTw:Play()
+			if Main.animOn ~= false then
+				local t = tick() - t0
+				img.Position = UDim2.new(0.5, 0, 0.5, math.sin(t * 1.4) * 3.2)
+				img.Rotation = math.sin(t * 1.0) * 0.35
 			end
-			task.wait(0.5)
+			task.wait(0.03)
 		end
-		pcall(function() floatTw:Cancel() end)
 	end)
 	-- 循环扫光
 	task.spawn(function()
@@ -7641,7 +7611,8 @@ function Main.build()
 		if Main.oasisGui then
 			for _, d in ipairs(Main.oasisGui:GetDescendants()) do
 				if d:IsA("TextLabel") or d:IsA("TextButton") then
-					d.TextStrokeTransparency = Main.glassTextCrisp and 0.72 or 1
+					-- 像素字体不加描边（会糊），保持清晰
+					d.TextStrokeTransparency = (Main.glassTextCrisp and not isPixelFontObj(d)) and 0.72 or 1
 				end
 			end
 		end
@@ -7649,7 +7620,7 @@ function Main.build()
 	glassMod:Dropdown({ Title = Main.tr("背景图"), Values = Main.bgChoices, Default = "关闭", Flag = "wu_bg", Callback = function(v) Main.applyBg(v) end })
 	glassMod:Slider({ Title = Main.tr("字号缩放"), Min = 90, Max = 140, Default = 100, Step = 5, Suffix = "%", Flag = "wu_textsize", Callback = function(v) Main.setTextScale(v) end })
 	glassMod:Toggle({ Title = Main.tr("加粗字体"), Default = Main.boldOn, Flag = "wu_bold", Callback = function(v) Main.setBold(v) end })
-	glassMod:Toggle({ Title = Main.tr("像素字体"), Description = "切换为 Arcade 像素字体（仅英文/数字有效）", Default = false, Flag = "wu_pixelfont", Callback = function(v)
+	glassMod:Toggle({ Title = Main.tr("像素字体"), Description = "默认像素字体（PressStart2P）；关闭后改用 Montserrat", Default = true, Flag = "wu_pixelfont", Callback = function(v)
 		if not Oasis or not Oasis.Theme then return end
 		if v then Oasis.Theme.Set({ Font = "Pixel" }) else Oasis.Theme.Set({ Font = "Montserrat" }) end
 	end })
@@ -7776,13 +7747,8 @@ end
 
 function Main.loadLib()
 	local ok, res = pcall(function()
-		local src
-		for attempt = 1, 3 do   -- 网络抖动时最多重试 3 次
-			local okGet, body = pcall(game.HttpGet, game, Config.LibUrl)
-			if okGet and type(body) == "string" and #body > 100 and not body:match("^%s*<") then src = body break end
-			if attempt < 3 then task.wait(1.5 * attempt) end
-		end
-		assert(src, "下载内容无效或网络不可用")
+		local src = game:HttpGet(Config.LibUrl)
+		assert(type(src) == "string" and #src > 100 and not src:match("^%s*<"), "下载内容无效")
 		local chunk, err = loadstring(src)
 		assert(chunk, err)
 		return chunk()
