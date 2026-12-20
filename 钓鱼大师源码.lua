@@ -34,7 +34,7 @@ local me = Players.LocalPlayer
 local WU_BAR = { destroy = function() end, make = function() end }
 local WU_BG = { apply = function() end, tab = function() end }
 
--- ===================== ZeroHub Dark Glass UI Adapter (v12: Distinct Minimize & Close Dialog) =====================
+-- ===================== ZeroHub Dark Glass UI Adapter (v13: Click Sound Effect) =====================
 local function __ZH_CREATE_LIB()
     local Players = game:GetService("Players")
     local RunService = game:GetService("RunService")
@@ -190,6 +190,25 @@ local function __ZH_CREATE_LIB()
     }, getParentGui())
     Lib.ScreenGui = sg
 
+    -- Tap / click sound effect (rbxassetid://1111494243)
+    local clickSound = new("Sound", {
+        Name = "ZeroGlassClickSfx",
+        SoundId = "rbxassetid://1111494243",
+        Volume = 0.45,
+        PlaybackSpeed = 1,
+    }, sg)
+    local function playClick()
+        pcall(function()
+            if not clickSound or not clickSound.Parent then return end
+            local s = clickSound:Clone()
+            s.Parent = sg
+            s:Play()
+            task.delay(1.5, function()
+                if s and s.Parent then s:Destroy() end
+            end)
+        end)
+    end
+
     -- Gentle background blur
     local blur = nil
     pcall(function()
@@ -328,6 +347,7 @@ local function __ZH_CREATE_LIB()
         btn.InputBegan:Connect(function(inp)
             local ut = inp.UserInputType
             if ut ~= Enum.UserInputType.MouseButton1 and ut ~= Enum.UserInputType.Touch then return end
+            playClick()
             holding = true
             activeInp = inp
             local offX = getNormX(inp.Position.X)
@@ -1572,6 +1592,7 @@ local function __ZH_CREATE_LIB()
                     end
                     barBg.InputBegan:Connect(function(inp)
                         if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                            playClick()
                             sliding = true; updateFromX(inp.Position.X)
                             tw(dot, 0.20, { Size = UDim2.fromOffset(16, 16) }, Enum.EasingStyle.Back)
                             tw(dotHalo, 0.26, { Size = UDim2.fromOffset(30, 30), BackgroundTransparency = 0.72 }, Enum.EasingStyle.Quart)
