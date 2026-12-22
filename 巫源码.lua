@@ -29,6 +29,24 @@ local Config = {
 	Files = { Key = "WuScript_SavedKey.txt", ForceKey = "WuScript_ForceKeyEntry.txt", Watch = "WuScript_WatchPlayers.txt", Logo = "welcome_banner.png" },
 	Sfx = { on = "sfx_on.wav", off = "sfx_off.wav", click = "sfx_click.wav", open = "sfx_open.wav" },
 	LibUrl = "https://raw.githubusercontent.com/Mold53/OasisUI/main/dist/OasisUI.lua",
+	IntroAnim = {
+		Enabled = true,
+		Title = "巫 script",
+		Subtitle = "by wu · v2.6.3",
+		SoundId = "rbxassetid://1845405968",
+		SoundStart = 0,
+		SoundDuration = 6.0,
+		SoundVolume = 4.0,
+		BlurSize = 24,
+		MinDuration = 1.15,
+	},
+	ProjectStatus = {
+		g_bug      = "discontinued", -- 虫子进化（黑色：停止维护中）
+		g_phone    = "discontinued", -- 造一部手机（黑色：停止维护中）
+		g_kaiju    = "untested",     -- Kaiju Alpha（黄色：未经测试）
+		g_dontstop = "untested",     -- 不要停下（黄色：未经测试）
+		-- 其余独立项目默认 "ok"（绿色：正常使用）
+	},
 	Folder = "WuScript",
 	Font = Enum.Font.GothamMedium, FontBold = Enum.Font.GothamBold,
 	UI = { text = 13 },
@@ -4503,7 +4521,7 @@ function Main.setupPixelFont()
 end
 
 Main.sfxOn = true
-Main.sfxVolume = 0.14
+Main.sfxVolume = 0.24
 Main.sfxId = "rbxassetid://6895079853"
 Main.sfxCache = {}
 
@@ -4528,54 +4546,133 @@ local function sfxAsset(kind)
 	return nil
 end
 
-local function playRaw(assetId, volume, speed, chimeFx)
-	if not Main.sfxOn or (Main.sfxVolume or 0) <= 0 then return end
-	if not assetId or assetId == "" then return end
+Main._lastSfxTime = 0
+Main._tabSfxStep = 0
+Main._tabPitches = { 0.96, 1.04, 1.12, 1.20, 1.08 }
+-- 空灵治愈 8 音色配置表（低高频刺激 + 柔长混响 + 轻盈泛音双音和弦）
+-- 想换成你在 theidshub.com/audio 试听到的其他公开音效，直接修改对应行的 id 即可
+Main.sfxPalette = {
+	click     = { id = "rbxassetid://1111494243", vol = 0.85, speed = 0.98, decay = 1.2, high = -3, mid = 0, low = -4, wet = -5 },
+	tab       = { id = "rbxassetid://6895079853", vol = 1.05, speed = 1.08, decay = 1.9, high = -2, mid = 0, low = -4, wet = -4 },
+	on        = { id = "rbxassetid://6895079853", vol = 1.15, speed = 1.18, decay = 1.9, high = -2, mid = 0, low = -4, wet = -4, harmony = 1.48, hDelay = 0.06, hVol = 0.65 },
+	off       = { id = "rbxassetid://6895079853", vol = 1.00, speed = 0.84, decay = 1.6, high = -3, mid = 0, low = -3, wet = -4 },
+	open      = { id = "rbxassetid://6895079853", vol = 1.05, speed = 0.92, decay = 2.2, high = -3, mid = 0, low = -4, wet = -3 },
+	ballOpen  = { id = "rbxassetid://9126084874", vol = 1.35, speed = 1.0,  decay = 1.8, high = -1, mid = 0, low = -2, wet = -6 },
+	ballClose = { id = "rbxassetid://6895079853", vol = 1.10, speed = 1.02, decay = 2.1, high = -3, mid = 0, low = -4, wet = -4, harmony = 0.78, hDelay = 0.07, hVol = 0.65 },
+	success   = { id = "rbxassetid://6895079853", vol = 1.20, speed = 1.00, decay = 2.5, high = -2, mid = 0, low = -4, wet = -3, harmony = 1.25, hDelay = 0.06, hVol = 0.70 },
+}
+
+local function spawnTone(assetId, volume, speed, chimeFx, fxCfg)
 	pcall(function()
 		local svc = game:GetService("SoundService")
 		local s = Instance.new("Sound")
 		s.Name = "WuSfx"
 		s.SoundId = assetId
-		s.Volume = clamp(volume or Main.sfxVolume or 0.14, 0, 0.45)
+		s.Volume = clamp(volume or Main.sfxVolume or 0.24, 0, 1.0)
 		s.PlaybackSpeed = speed or 1
 		s.RollOffMaxDistance = 100
 		s.Parent = svc
 		if chimeFx then
+			local cfg = fxCfg or {}
 			local eq = Instance.new("EqualizerSoundEffect")
-			eq.HighGain = -6
-			eq.MidGain = -2
-			eq.LowGain = -10
+			eq.HighGain = cfg.high or -3
+			eq.MidGain = cfg.mid or 0
+			eq.LowGain = cfg.low or -4
 			eq.Parent = s
 			local rev = Instance.new("ReverbSoundEffect")
-			rev.DecayTime = 1.6
-			rev.Density = 0.65
-			rev.Diffusion = 0.85
-			rev.DryLevel = -2
-			rev.WetLevel = -6
+			rev.DecayTime = cfg.decay or 1.8
+			rev.Density = 0.62
+			rev.Diffusion = 0.88
+			rev.DryLevel = 0
+			rev.WetLevel = cfg.wet or -5
 			rev.Parent = s
 		end
 		s:Play()
 		s.Ended:Connect(function() pcall(function() s:Destroy() end) end)
-		task.delay(2.5, function() if s and s.Parent then pcall(function() s:Destroy() end) end end)
+		task.delay(3.0, function() if s and s.Parent then pcall(function() s:Destroy() end) end end)
 	end)
+end
+
+local function playRaw(assetId, volume, speed, chimeFx, fxCfg)
+	if not Main.sfxOn or (Main.sfxVolume or 0) <= 0 then return end
+	if not assetId or assetId == "" then return end
+	local now = os.clock()
+	if now - (Main._lastSfxTime or 0) < 0.055 then return end
+	Main._lastSfxTime = now
+	spawnTone(assetId, volume, speed, chimeFx, fxCfg)
+	if fxCfg and fxCfg.harmony then
+		local hDelay = fxCfg.hDelay or 0.065
+		local hVol = (volume or 0.1) * (fxCfg.hVol or 0.45)
+		task.delay(hDelay, function()
+			if Main.alive and Main.sfxOn then
+				spawnTone(assetId, hVol, fxCfg.harmony, chimeFx, fxCfg)
+			end
+		end)
+	end
 end
 
 function Main.playSfx(kind)
 	kind = kind or "click"
 	local vol = Main.sfxVolume or 0.14
-	local asset = sfxAsset(kind)
+	local asset = (kind == "click" or kind == "ballOpen") and nil or sfxAsset(kind)
+	local pal = (Main.sfxPalette and Main.sfxPalette[kind]) or (Main.sfxPalette and Main.sfxPalette.click)
 	local fallback = asset == nil
-	local id = asset or Main.sfxId
-	if kind == "on" then
-		playRaw(id, vol * 1.0, 1.12, fallback)
-	elseif kind == "off" then
-		playRaw(id, vol * 0.88, 0.88, fallback)
-	elseif kind == "open" then
-		-- 独立开窗音：更柔和，不与普通点击声叠加
-		playRaw(id, vol * 0.72, 0.94, fallback)
-	else
-		playRaw(id, vol * 0.55, 1.0, fallback)
+	local id = asset or (pal and pal.id) or Main.sfxId
+	local spd = (pal and pal.speed) or 1.0
+	if kind == "tab" then
+		Main._tabSfxStep = (Main._tabSfxStep or 0) % #Main._tabPitches + 1
+		spd = Main._tabPitches[Main._tabSfxStep]
 	end
+	local mul = (pal and pal.vol) or 0.42
+	playRaw(id, vol * mul, spd, fallback, pal)
+end
+
+-- 为 OasisUI 左侧栏图标按钮及其他原生控件统一补绑空灵点击音效（带防抖，不重复响）
+function Main.bindGlobalUiSfx(gui)
+	if not gui or gui:GetAttribute("WuGlobalSfxBound") then return end
+	gui:SetAttribute("WuGlobalSfxBound", true)
+	local function isSidebarBtn(btn)
+		local p = Main.oasisPanel
+		if p and p.Parent then
+			local relX = btn.AbsolutePosition.X - p.AbsolutePosition.X
+			if relX >= -8 and relX <= 165 and btn.AbsoluteSize.Y >= 24 and btn.AbsoluteSize.Y <= 60 then
+				return true
+			end
+		end
+		local n = string.lower(btn.Name or "")
+		if n:find("tab") or n:find("nav") or n:find("side") then return true end
+		return false
+	end
+	local function hook(obj)
+		if not (obj:IsA("TextButton") or obj:IsA("ImageButton")) then return end
+		if obj:GetAttribute("WuSfxHooked") then return end
+		obj:SetAttribute("WuSfxHooked", true)
+		obj.Activated:Connect(function()
+			if not Main.alive or not Main.sfxOn then return end
+			if isSidebarBtn(obj) then
+				Main.playSfx("tab")
+				task.delay(0.15, function() if Main.alive then local _g = Main.oasisGui or Main.findOasisGui() pcall(Main.enhanceExpandChevrons, _g) pcall(Main.fixSectionBorders, _g) end end)
+			else
+				Main.playSfx("click")
+			end
+		end)
+	end
+	for _, d in ipairs(gui:GetDescendants()) do
+		pcall(hook, d)
+	end
+	gui.DescendantAdded:Connect(function(d)
+		task.defer(function() pcall(hook, d) end)
+	end)
+	task.spawn(function()
+		local list = {}
+		for _, id in ipairs({ "rbxassetid://1111494243", "rbxassetid://9126084874", "rbxassetid://6895079853" }) do
+			local s = Instance.new("Sound")
+			s.SoundId = id
+			table.insert(list, s)
+		end
+		pcall(function() game:GetService("ContentProvider"):PreloadAsync(list) end)
+		for _, s in ipairs(list) do pcall(function() s:Destroy() end) end
+	end)
 end
 
 local function playToggleSfx(isOn)
@@ -5074,6 +5171,129 @@ local function applyGlassToCircle(d)
 	if oldPulse then pcall(function() oldPulse:Destroy() end) end
 	local sc = d:FindFirstChildOfClass("UIScale")
 	if sc then sc.Scale = 1 end
+	-- 绑定小悬浮球：吸收/放出主 UI 的流畅缩放动画 + 球体闪烁 + 专属音效
+	local function pulseBall(ballObj, dur)
+		if not ballObj or not ballObj.Parent then return end
+		dur = dur or 0.36
+		local bScale = ballObj:FindFirstChild("WuBallAbsorbScale")
+		if not bScale then
+			bScale = new("UIScale", { Name = "WuBallAbsorbScale", Scale = 1 }, ballObj)
+		end
+		local rim = ballObj:FindFirstChild("WuBallGlassRim")
+		local sheen = ballObj:FindFirstChild("WuBallGlassSheen")
+		task.spawn(function()
+			for i = 1, 2 do
+				if not (ballObj and ballObj.Parent) then break end
+				local tUp = TweenInfo.new(dur * 0.24, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+				local tDn = TweenInfo.new(dur * 0.24, Enum.EasingStyle.Sine, Enum.EasingDirection.In)
+				TweenService:Create(bScale, tUp, { Scale = (i == 1) and 1.18 or 1.10 }):Play()
+				if rim and rim.Parent then
+					TweenService:Create(rim, tUp, { Thickness = 2.6, Transparency = 0.0 }):Play()
+				end
+				if sheen and sheen.Parent then
+					TweenService:Create(sheen, tUp, { BackgroundTransparency = 0.22 }):Play()
+				end
+				task.wait(dur * 0.24)
+				if not (ballObj and ballObj.Parent) then break end
+				TweenService:Create(bScale, tDn, { Scale = 1.0 }):Play()
+				if rim and rim.Parent then
+					TweenService:Create(rim, tDn, { Thickness = 1.35, Transparency = 0.14 }):Play()
+				end
+				if sheen and sheen.Parent then
+					TweenService:Create(sheen, tDn, { BackgroundTransparency = 0.78 }):Play()
+				end
+				task.wait(dur * 0.24)
+			end
+		end)
+	end
+
+	local function ballTargetPos(panel, ballObj)
+		local par = panel.Parent
+		if not (par and par:IsA("GuiObject")) then return panel.Position end
+		local pAbs = par.AbsolutePosition
+		local bCenter = ballObj.AbsolutePosition + ballObj.AbsoluteSize * 0.5
+		local relX = bCenter.X - pAbs.X
+		local relY = bCenter.Y - pAbs.Y
+		local ap = panel.AnchorPoint
+		local sz = panel.AbsoluteSize
+		return UDim2.fromOffset(
+			relX - (0.5 - ap.X) * sz.X,
+			relY - (0.5 - ap.Y) * sz.Y
+		)
+	end
+
+	local function animatePanelWithBall(ballObj, wantOpen)
+		local panel = Main.oasisPanel
+		if not (panel and panel.Parent) then return end
+		if Main._ballAnimating then return end
+		Main._ballAnimating = true
+
+		local pScale = panel:FindFirstChild("WuPanelAbsorbScale")
+		if not pScale then
+			pScale = new("UIScale", { Name = "WuPanelAbsorbScale", Scale = 1 }, panel)
+		end
+
+		if wantOpen then
+			Main.playSfx("ballOpen")
+			pulseBall(ballObj, 0.42)
+			local restPos = Main._panelRestPos or panel.Position
+			local fromPos = ballTargetPos(panel, ballObj)
+			panel.Position = fromPos
+			pScale.Scale = 0.06
+			panel.Visible = true
+			local twInfo = TweenInfo.new(0.40, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+			TweenService:Create(pScale, twInfo, { Scale = 1.0 }):Play()
+			TweenService:Create(panel, twInfo, { Position = restPos }):Play()
+			task.delay(0.42, function()
+				Main._ballAnimating = false
+			end)
+		else
+			Main.playSfx("ballClose")
+			pulseBall(ballObj, 0.38)
+			Main._panelRestPos = panel.Position
+			local toPos = ballTargetPos(panel, ballObj)
+			local twInfo = TweenInfo.new(0.36, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
+			TweenService:Create(pScale, twInfo, { Scale = 0.06 }):Play()
+			TweenService:Create(panel, twInfo, { Position = toPos }):Play()
+			task.delay(0.37, function()
+				if panel and panel.Parent then
+					panel.Visible = false
+					pScale.Scale = 1.0
+					if Main._panelRestPos then panel.Position = Main._panelRestPos end
+				end
+				Main._ballAnimating = false
+			end)
+		end
+	end
+
+	local function hookBallBtn(btn)
+		if not btn or not btn:IsA("GuiButton") then return end
+		if btn:GetAttribute("WuBallSfxBound") then return end
+		btn:SetAttribute("WuBallSfxBound", true)
+		btn:SetAttribute("WuSfxHooked", true)
+		Main.makeFreeDrag(btn, d, true)
+		btn.Activated:Connect(function()
+			if not Main.alive then return end
+			if Main._ballLastDragAt and (os.clock() - Main._ballLastDragAt) < 0.18 then return end
+			local panel = Main.oasisPanel
+			if not (panel and panel.Parent) then
+				Main.playSfx("ballOpen")
+				return
+			end
+			-- 稍等 1 帧避免与 OasisUI 自带切换冲突，然后由吸收/放出动画接管显隐
+			local wasOpen = panel.Visible
+			task.defer(function()
+				animatePanelWithBall(d, not wasOpen)
+			end)
+		end)
+	end
+	if d:IsA("GuiButton") then
+		hookBallBtn(d)
+	else
+		for _, ch in ipairs(d:GetDescendants()) do
+			if ch:IsA("GuiButton") then hookBallBtn(ch) end
+		end
+	end
 	return true
 end
 
@@ -5144,15 +5364,18 @@ local function findOasisGui()
 	return nil
 end
 
+Main.findOasisGui = findOasisGui
+
 local function findMainPanel(gui)
 	if not gui then return nil end
-	-- 优先取 OasisUI 的窗口根节点（Name = "Window"），避免把超长卡片误当主面板
+	-- 优先取 OasisUI 的窗口根节点（Name = "Window"）
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("Frame") and d.Name == "Window" and d.Visible then return d end
 	end
 	local best, bestArea = nil, 0
 	for _, d in ipairs(gui:GetDescendants()) do
-		if d:IsA("Frame") and d.Visible and d.AbsoluteSize.X >= 320 and d.AbsoluteSize.Y >= 220 then
+		if (d:IsA("Frame") or d:IsA("CanvasGroup")) and d.Visible and d.AbsoluteSize.X >= 320 and d.AbsoluteSize.Y >= 220
+			and string.sub(d.Name, 1, 2) ~= "Wu" then
 			-- 跳过滚动列里的卡片（自动高度会和扫光层形成反馈）
 			local pn = d.Parent and d.Parent.Name or ""
 			if pn ~= "Column1" and pn ~= "Column2" then
@@ -5162,6 +5385,22 @@ local function findMainPanel(gui)
 				end
 			end
 		end
+	end
+	-- 找到的可能只是窗口里的内容区：向上爬到真正的窗口外框（有背景/圆角/描边的最外层容器），
+	-- 否则液态玻璃的白色渐变边框会贴在内容区上，变成一圈直角白框
+	if best then
+		for _ = 1, 4 do
+			local p = best.Parent
+			if p and (p:IsA("Frame") or p:IsA("CanvasGroup")) and string.sub(p.Name, 1, 2) ~= "Wu"
+				and (p:FindFirstChildOfClass("UICorner") or p:FindFirstChildOfClass("UIStroke") or p.BackgroundTransparency < 0.999) then
+				best = p
+			else
+				break
+			end
+		end
+		pcall(function()
+			print(string.format("[巫 script] 主面板 = %s (%s) %dx%d", best.Name, best.ClassName, best.AbsoluteSize.X, best.AbsoluteSize.Y))
+		end)
 	end
 	return best
 end
@@ -5588,6 +5827,17 @@ function Main.enhanceOasis()
 		end
 		if not gui or not Main.alive then return end
 		Main.oasisGui = gui
+		pcall(Main.bindGlobalUiSfx, gui)
+		task.delay(0.2, function() if Main.alive then pcall(Main.decorateProjectDots) pcall(Main.fixSectionBorders, Main.oasisGui or findOasisGui()) end end)
+		task.delay(0.22, function()
+			if not Main.alive then return end
+			local p = Main.oasisPanel
+			if p and p.Parent then
+				local topBar = p:FindFirstChild("Header") or p:FindFirstChild("TopBar") or p:FindFirstChild("Topbar") or p:FindFirstChild("TitleBar")
+				Main.makeFreeDrag(topBar or p, p, false)
+			end
+			pcall(Main.enhanceExpandChevrons, Main.oasisGui or findOasisGui())
+		end)
 		local panel = findMainPanel(gui)
 		if not panel then return end
 		Main.oasisPanel = panel
@@ -5638,8 +5888,9 @@ function Main.enhanceOasis()
 			BorderSizePixel = 0,
 			ZIndex = 0,
 		}, panel)
-		local cr = panel:FindFirstChildOfClass("UICorner")
-		if cr then cr.CornerRadius = UDim.new(0, math.max(cr.CornerRadius.Offset, 26)) corner(sheen, cr.CornerRadius.Offset) end
+		local cr = panel:FindFirstChildOfClass("UICorner") or corner(panel, 26)
+		cr.CornerRadius = UDim.new(0, math.max(cr.CornerRadius.Offset, 26))
+		corner(sheen, cr.CornerRadius.Offset)
 		new("UIGradient", {
 			Rotation = 90,
 			Transparency = NumberSequence.new({
@@ -5727,6 +5978,7 @@ function Main.enhanceOasis()
 					pcall(Main.refreshLangButtonStyle)
 					pcall(Main.restyleOasis)
 					pcall(Main.styleOasisBall, Main.oasisGui, Main.oasisPanel)
+					pcall(Main.fixSectionBorders, Main.oasisGui)
 				end)
 			end)
 		end
@@ -6078,6 +6330,426 @@ function Main.addFeatureCard(tab, f)
 	end
 end
 
+-- ---------- 独立项目状态小球与贴合主题弹窗 ----------
+Main.projectStatusMeta = {
+	discontinued = {
+		label = "停止维护中",
+		color = RGB(20, 22, 28),
+		stroke = RGB(188, 196, 210),
+		strokeTrans = 0.42,
+		msg = "该项目停止维护中",
+	},
+	untested = {
+		label = "未经测试",
+		color = RGB(245, 194, 66),
+		stroke = RGB(255, 228, 140),
+		strokeTrans = 0.45,
+		msg = "未经测试可能导致封号等问题",
+	},
+	ok = {
+		label = "正常使用",
+		color = RGB(78, 204, 130),
+		stroke = RGB(150, 238, 185),
+		strokeTrans = 0.48,
+		msg = "正常使用",
+	},
+}
+
+function Main.getProjectStatus(f)
+	if not f or f.Category ~= "独立项目" then return nil, nil end
+	local map = Config.ProjectStatus or {}
+	local key = map[f.id] or "ok"
+	local meta = Main.projectStatusMeta[key] or Main.projectStatusMeta.ok
+	return key, meta
+end
+
+function Main.showProjectDialog(projName, statusKey, meta, onContinue)
+	if not Main.alive then return end
+	local old = Main.projDlgGui
+	if old then pcall(function() old:Destroy() end) end
+	local sg = new("ScreenGui", {
+		Name = "WuProjectStatusDlg",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 9500,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	})
+	pcall(function() if syn and syn.protect_gui then syn.protect_gui(sg) end end)
+	sg.Parent = UI.guiParent()
+	Main.projDlgGui = sg
+
+	local surface = Main.themeToken("Surface") or Main.themeToken("Background") or RGB(20, 24, 34)
+	local textCol = Main.ink(nil, "Text")
+	local dimCol = Main.dimInk(nil, "TextMuted")
+	local accent = Main.themeToken("Accent") or RGB(90, 160, 255)
+	local borderCol = Main.themeToken("Border") or Color3.new(1, 1, 1)
+
+	local dim = new("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1),
+	}, sg)
+	TweenService:Create(dim, TweenInfo.new(0.2, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 0.48 }):Play()
+
+	local dlg = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(312, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = surface,
+		BackgroundTransparency = 0.12,
+		BorderSizePixel = 0,
+		Active = true,
+	}, dim)
+	corner(dlg, 16)
+	new("UIStroke", {
+		Color = borderCol:Lerp(Color3.new(1, 1, 1), 0.35),
+		Transparency = 0.52,
+		Thickness = 1.2,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, dlg)
+	new("UIPadding", { PaddingTop = UDim.new(0, 18), PaddingBottom = UDim.new(0, 16), PaddingLeft = UDim.new(0, 18), PaddingRight = UDim.new(0, 18) }, dlg)
+	new("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder }, dlg)
+
+	local pop = new("UIScale", { Scale = 0.92 }, dlg)
+	TweenService:Create(pop, TweenInfo.new(0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+
+	-- 顶部状态小球 + 标题
+	local head = new("Frame", { Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = 1 }, dlg)
+	local dot = new("Frame", {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 0, 0.5, 0),
+		Size = UDim2.fromOffset(10, 10),
+		BackgroundColor3 = meta.color,
+		BorderSizePixel = 0,
+	}, head)
+	corner(dot, 999)
+	new("UIStroke", { Color = meta.stroke, Transparency = meta.strokeTrans, Thickness = 1.2 }, dot)
+
+	new("TextLabel", {
+		Position = UDim2.new(0, 18, 0, 0),
+		Size = UDim2.new(1, -18, 1, 0),
+		BackgroundTransparency = 1,
+		Text = tostring(projName) .. " · " .. tostring(meta.label),
+		TextColor3 = textCol,
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, head)
+
+	new("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Text = tostring(meta.msg),
+		TextColor3 = dimCol,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 13,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		LayoutOrder = 2,
+	}, dlg)
+
+	local closing = false
+	local function closeDlg(cb)
+		if closing then return end
+		closing = true
+		pcall(function() TweenService:Create(pop, TweenInfo.new(0.16, Enum.EasingStyle.Sine, Enum.EasingDirection.In), { Scale = 0.94 }):Play() end)
+		pcall(function() TweenService:Create(dim, TweenInfo.new(0.16, Enum.EasingStyle.Sine, Enum.EasingDirection.In), { BackgroundTransparency = 1 }):Play() end)
+		task.delay(0.17, function()
+			if sg and sg.Parent then pcall(function() sg:Destroy() end) end
+			if Main.projDlgGui == sg then Main.projDlgGui = nil end
+			if type(cb) == "function" then cb() end
+		end)
+	end
+
+	local row = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, LayoutOrder = 3 }, dlg)
+	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 10), HorizontalAlignment = Enum.HorizontalAlignment.Right }, row)
+
+	local function makeBtn(text, isPrimary, widthScale, cb)
+		local b = new("TextButton", {
+			Size = UDim2.new(widthScale, widthScale < 1 and -5 or 0, 1, 0),
+			BackgroundColor3 = isPrimary and accent or surface:Lerp(Color3.new(1, 1, 1), 0.14),
+			BackgroundTransparency = isPrimary and 0.1 or 0.28,
+			BorderSizePixel = 0,
+			Text = text,
+			TextColor3 = isPrimary and RGB(12, 16, 24) or textCol,
+			Font = Enum.Font.GothamBold,
+			TextSize = 13,
+			AutoButtonColor = true,
+		}, row)
+		corner(b, 10)
+		if not isPrimary then
+			new("UIStroke", { Color = borderCol:Lerp(Color3.new(1, 1, 1), 0.3), Transparency = 0.65, Thickness = 1 }, b)
+		end
+		b.Activated:Connect(function()
+			playClickSfx()
+			closeDlg(cb)
+		end)
+	end
+
+	if statusKey == "untested" then
+		makeBtn("取消", false, 0.5, nil)
+		makeBtn("继续", true, 0.5, onContinue)
+	else
+		-- 停止维护中：仅保留「取消」，无法开启
+		makeBtn("取消", false, 1, nil)
+	end
+	dim.Activated:Connect(function()
+		playClickSfx()
+		closeDlg(nil)
+	end)
+end
+
+-- 给「独立项目」的按钮挂载对应颜色的状态小球（贴合 UI 背景）
+function Main.decorateProjectDots()
+	local gui = Main.oasisGui or findOasisGui()
+	if not gui or not Main._projectBtnEntries then return end
+	local function findBtnForTitle(target)
+		for _, d in ipairs(gui:GetDescendants()) do
+			if d:IsA("TextLabel") and d.Text == target then
+				local p = d.Parent
+				for _ = 1, 4 do
+					if not p then break end
+					if p:IsA("GuiButton") then return p end
+					if p:IsA("Frame") and p.AbsoluteSize.Y >= 28 and p.AbsoluteSize.Y <= 72 and p.AbsoluteSize.X >= 120 then
+						return p
+					end
+					p = p.Parent
+				end
+			end
+		end
+		return nil
+	end
+	for _, entry in ipairs(Main._projectBtnEntries) do
+		local holder = findBtnForTitle(entry.label)
+		if holder and holder.Parent and not holder:FindFirstChild("WuProjectStatusDot") then
+			local meta = entry.meta
+			local dot = new("Frame", {
+				Name = "WuProjectStatusDot",
+				AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -34, 0.5, 0),
+				Size = UDim2.fromOffset(10, 10),
+				BackgroundColor3 = meta.color,
+				BorderSizePixel = 0,
+				ZIndex = (holder.ZIndex or 1) + 4,
+			}, holder)
+			corner(dot, 999)
+			new("UIStroke", {
+				Color = meta.stroke,
+				Transparency = meta.strokeTrans,
+				Thickness = 1.25,
+			}, dot)
+		end
+	end
+
+	-- 把「状态说明」右侧替换为真正带颜色的 3 颗圆球图例（绿 / 黄 / 黑），并隐藏原文字防止重叠
+	for _, d in ipairs(gui:GetDescendants()) do
+		if d:IsA("TextLabel") and d.Text == "状态说明" then
+			local host = d.Parent
+			if host and not host:FindFirstChild("WuProjectLegendBar") then
+				for _, sib in ipairs(host:GetChildren()) do
+					if sib:IsA("TextLabel") and sib ~= d then
+						sib.Text = ""
+						sib.Visible = false
+					end
+				end
+				local bar = new("Frame", {
+					Name = "WuProjectLegendBar",
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, -6, 0.5, 0),
+					Size = UDim2.new(0, 0, 1, 0),
+					AutomaticSize = Enum.AutomaticSize.X,
+					BackgroundTransparency = 1,
+					ZIndex = (d.ZIndex or 1) + 5,
+				}, host)
+				new("UIListLayout", {
+					FillDirection = Enum.FillDirection.Horizontal,
+					VerticalAlignment = Enum.VerticalAlignment.Center,
+					Padding = UDim.new(0, 12),
+				}, bar)
+				local items = {
+					Main.projectStatusMeta.ok,
+					Main.projectStatusMeta.untested,
+					Main.projectStatusMeta.discontinued,
+				}
+				local txtColor = Main.dimInk(nil, "TextMuted")
+				for _, meta in ipairs(items) do
+					local chip = new("Frame", {
+						Size = UDim2.fromOffset(0, 18),
+						AutomaticSize = Enum.AutomaticSize.X,
+						BackgroundTransparency = 1,
+					}, bar)
+					new("UIListLayout", {
+						FillDirection = Enum.FillDirection.Horizontal,
+						VerticalAlignment = Enum.VerticalAlignment.Center,
+						Padding = UDim.new(0, 5),
+					}, chip)
+					local orb = new("Frame", {
+						Size = UDim2.fromOffset(9, 9),
+						BackgroundColor3 = meta.color,
+						BorderSizePixel = 0,
+						LayoutOrder = 1,
+					}, chip)
+					corner(orb, 999)
+					new("UIStroke", {
+						Color = meta.stroke,
+						Transparency = meta.strokeTrans,
+						Thickness = 1.2,
+					}, orb)
+					new("TextLabel", {
+						Size = UDim2.fromOffset(0, 16),
+						AutomaticSize = Enum.AutomaticSize.X,
+						BackgroundTransparency = 1,
+						Text = meta.label,
+						TextColor3 = txtColor,
+						Font = Enum.Font.GothamMedium,
+						TextSize = 11,
+						LayoutOrder = 2,
+					}, chip)
+				end
+			end
+		end
+	end
+end
+
+-- 修复「游戏脚本」等分组外框的刺眼直角白框：
+-- 任何带描边的大容器（卡片 / 分组 / 页面外框）圆角不足就补圆角，并把描边压淡；
+-- 液态玻璃的白色渐变边框（WuGlassRim）如果挂在非最外层窗口上也会被摘掉。
+function Main.fixSectionBorders(gui)
+	gui = gui or Main.oasisGui
+	if not gui or not gui.Parent then return end
+	local panel = Main.oasisPanel
+	local function isWu(n) return string.sub(n, 1, 2) == "Wu" end
+
+	local function soften(f)
+		if f == panel or isWu(f.Name) then return end
+		if f.BorderSizePixel and f.BorderSizePixel > 0 then pcall(function() f.BorderSizePixel = 0 end) end
+		local stroke
+		for _, c in ipairs(f:GetChildren()) do
+			if c:IsA("UIStroke") and not isWu(c.Name) then stroke = c break end
+		end
+		if not stroke then return end
+		local sz = f.AbsoluteSize
+		-- 小控件（开关、按钮、输入框）保持原样，只处理卡片 / 分组 / 页面外框
+		if not (f.Name == "Module" or (sz.X >= 220 and sz.Y >= 64)) then return end
+		local cr = f:FindFirstChildOfClass("UICorner")
+		if not cr then cr = new("UICorner", { CornerRadius = UDim.new(0, 16) }, f) end
+		if cr.CornerRadius.Scale == 0 and cr.CornerRadius.Offset < 14 then
+			cr.CornerRadius = UDim.new(0, 16)
+		end
+		if stroke.Transparency < 0.82 then stroke.Transparency = 0.82 end
+	end
+
+	for _, d in ipairs(gui:GetDescendants()) do
+		local cls = d.ClassName
+		if cls == "Frame" or cls == "ScrollingFrame" or cls == "CanvasGroup" then
+			pcall(soften, d)
+		elseif cls == "UIStroke" and d.Name == "WuGlassRim" and panel and d.Parent ~= panel then
+			-- 白色渐变边框只允许贴在最外层窗口上
+			pcall(function() d:Destroy() end)
+		end
+	end
+end
+
+-- ---------- 无边界自由拖动（悬浮球 & 主 UI 均可拖至任意位置，含屏幕外） ----------
+function Main.makeFreeDrag(handle, target, isBall)
+	if not (handle and target) then return end
+	if handle:GetAttribute("WuFreeDragBound") then return end
+	handle:SetAttribute("WuFreeDragBound", true)
+	local dragging, dragMoved = false, false
+	local startInpPos, startObjPos, activeInput = nil, nil, nil
+	handle.InputBegan:Connect(function(inp)
+		if inp.UserInputType ~= Enum.UserInputType.MouseButton1 and inp.UserInputType ~= Enum.UserInputType.Touch then return end
+		dragging = true
+		dragMoved = false
+		activeInput = inp
+		startInpPos = inp.Position
+		startObjPos = target.Position
+	end)
+	UIS.InputChanged:Connect(function(inp)
+		if not dragging or not startInpPos or not startObjPos then return end
+		if inp.UserInputType ~= Enum.UserInputType.MouseMovement and inp.UserInputType ~= Enum.UserInputType.Touch then return end
+		if inp.UserInputType == Enum.UserInputType.Touch and activeInput and inp ~= activeInput then return end
+		local d = inp.Position - startInpPos
+		if d.Magnitude > 5 then dragMoved = true end
+		-- 不做任何屏幕边界限制，允许拖到任意位置（含屏幕外）
+		target.Position = UDim2.new(
+			startObjPos.X.Scale,
+			startObjPos.X.Offset + d.X,
+			startObjPos.Y.Scale,
+			startObjPos.Y.Offset + d.Y
+		)
+		if not isBall and target == Main.oasisPanel then
+			Main._panelRestPos = target.Position
+		end
+	end)
+	UIS.InputEnded:Connect(function(inp)
+		if not dragging then return end
+		if inp == activeInput or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			if isBall and dragMoved then
+				Main._ballLastDragAt = os.clock()
+			elseif not isBall and target == Main.oasisPanel then
+				Main._panelRestPos = target.Position
+			end
+			dragging = false
+			activeInput = nil
+		end
+	end)
+end
+
+-- 提亮卡片右上角的星星/拖拽/展开箭头等偏暗小图标（保留原本带颜色的高亮图标）
+function Main.enhanceExpandChevrons(gui)
+	if not gui then return end
+	local softWhite = RGB(232, 238, 248)
+	local function brighten(col)
+		if not col then return softWhite end
+		local ok, h, sat, val = pcall(function() return col:ToHSV() end)
+		if not ok then return col:Lerp(softWhite, 0.72) end
+		-- 已经有明显彩色的图标（如已收藏黄星、橙色高亮图标）保留原色
+		if sat and sat > 0.35 then return col end
+		if val and val < 0.78 then
+			return col:Lerp(softWhite, 0.72)
+		end
+		return col:Lerp(softWhite, 0.35)
+	end
+	local function tweak(obj)
+		if not (obj and obj.Parent) then return end
+		if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
+			local sx, sy = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
+			if sx >= 8 and sx <= 28 and sy >= 8 and sy <= 28 and math.abs(sx - sy) <= 10 then
+				-- 跳过纯色背景图或未加载图片
+				if obj.Image == "" then return end
+				if obj.ImageTransparency > 0.14 then
+					obj.ImageTransparency = 0.14
+				end
+				obj.ImageColor3 = brighten(obj.ImageColor3)
+			end
+		elseif obj:IsA("TextLabel") then
+			local t = obj.Text
+			if t == "v" or t == "V" or t == "^" or t == ">" or t == "▾" or t == "▸" or t == "⌄" or t == "›" or t == "▼" or t == "▲" then
+				if obj.TextTransparency > 0.14 then
+					obj.TextTransparency = 0.14
+				end
+				obj.TextColor3 = brighten(obj.TextColor3)
+			end
+		end
+	end
+	for _, d in ipairs(gui:GetDescendants()) do
+		pcall(tweak, d)
+	end
+	if not gui:GetAttribute("WuChevWatch") then
+		gui:SetAttribute("WuChevWatch", true)
+		gui.DescendantAdded:Connect(function(d)
+			task.defer(function() pcall(tweak, d) end)
+		end)
+	end
+end
+
 function Main.buildCategory(name, arr)
 	if #arr == 0 then return end
 	local tab = Main.tabs[name]
@@ -6135,21 +6807,44 @@ function Main.buildCategory(name, arr)
 		if #simpleToggles == 0 then
 			Main.langReg(name, function(t) group:SetTitle(t) end)
 		end
+		if name == "独立项目" then
+			Main._projectBtnEntries = Main._projectBtnEntries or {}
+			pcall(function()
+				group:Label({ Text = "状态说明", Value = " " })
+			end)
+		end
 		for _, f in ipairs(simpleButtons) do
 			local isGame = f.Category == "游戏脚本"
 			local label = isGame and ("加载 " .. f.Name) or Main.tr(f.Name)
+			local stKey, stMeta = Main.getProjectStatus(f)
+			if stKey and stMeta then
+				table.insert(Main._projectBtnEntries, { id = f.id, label = label, key = stKey, meta = stMeta })
+			end
+			local function runProject()
+				if f.Enabled and f.def.once then Notify.push(f.Name, "已执行过", "info") return end
+				f.Enabled = false
+				f:Enable()
+			end
 			local btn = group:Button({
 				Title = label,
 				Callback = function()
 					playClickSfx()
-					if f.Enabled and f.def.once then Notify.push(f.Name, "已执行过", "info") return end
-					f.Enabled = false
-					f:Enable()
+					if stKey == "discontinued" then
+						Main.showProjectDialog(label, stKey, stMeta, nil)
+						return
+					elseif stKey == "untested" then
+						Main.showProjectDialog(label, stKey, stMeta, runProject)
+						return
+					end
+					runProject()
 				end,
 			})
 			if not isGame and btn then
 				Main.langReg(f.Name, function(t) pcall(btn.SetTitle, btn, t) end)
 			end
+		end
+		if name == "独立项目" then
+			task.delay(0.25, function() if Main.alive then pcall(Main.decorateProjectDots) pcall(Main.fixSectionBorders, Main.oasisGui or findOasisGui()) end end)
 		end
 	end
 
@@ -6799,8 +7494,23 @@ function AvatarViewer.new(parent, height)
 	end)
 
 	self.conn = RunService.RenderStepped:Connect(function(dt)
-		if not self.root or not self.root.Parent then return end
+		if not self.root then return end
+		if not self.root.Parent then
+			-- 控件已被销毁却没走 Destroy：几秒后自动断开，避免渲染循环泄漏
+			self._orphan = (self._orphan or 0) + dt
+			if self._orphan > 3 then self:Destroy() end
+			return
+		end
+		self._orphan = 0
 		if not self.viewport.Visible then return end
+		local sg = self._sg
+		if not sg or not sg.Parent then
+			sg = self.root:FindFirstAncestorOfClass("ScreenGui")
+			self._sg = sg
+		end
+		if sg and not sg.Enabled then return end
+		local pn = Main.oasisPanel
+		if pn and pn.Parent and not pn.Visible and sg == Main.oasisGui then return end
 		local now = os.clock()
 		if not self.dragging then
 			if math.abs(self.velYaw) > 0.0006 then
@@ -6817,6 +7527,9 @@ end
 
 function AvatarViewer:apply()
 	if not self.model or #self.parts == 0 then return end
+	local key = self.yaw * 1000003 + self.pitch * 7919 + self.zoom * 104729 + (self.bboxH or 0)
+	if key == self._key then return end
+	self._key = key
 	local R = CFrame.Angles(0, self.yaw, 0) * CFrame.Angles(self.pitch, 0, 0)
 	local center = self.center
 	for _, p in ipairs(self.parts) do
@@ -6827,6 +7540,7 @@ function AvatarViewer:apply()
 	end
 	local h = self.bboxH or 5
 	local dist = (h * 0.58) / math.tan(math.rad(self.cam.FieldOfView * 0.5)) / self.zoom
+	dist = clampNum(dist, 3, 40)
 	self.cam.CFrame = CFrame.lookAt(Vector3.new(0, 0, -dist), Vector3.new(0, 0, 0))
 end
 
@@ -6869,11 +7583,42 @@ function AvatarViewer:setUser(userId)
 				table.insert(self.parts, { part = d, cf = d.CFrame })
 			end
 		end
-		local ok2, cf, size = pcall(function() return model:GetBoundingBox() end)
-		if ok2 and cf and size then
-			self.center = cf.Position
-			self.bboxH = math.max(size.Y, 3)
+		-- 用「身体部件」算包围盒（只看模型直接子级的 BasePart，不含饰品）：
+		-- 翅膀 / 光环 / 超大饰品 / 没焊好留在原点的饰品会把整体包围盒撑得很大，镜头就被拉得很远
+		local mn, mx
+		local function grow(p)
+			local c, sz = p.CFrame, p.Size
+			local r, u, l = c.RightVector, c.UpVector, c.LookVector
+			local ex = (math.abs(r.X) * sz.X + math.abs(u.X) * sz.Y + math.abs(l.X) * sz.Z) * 0.5
+			local ey = (math.abs(r.Y) * sz.X + math.abs(u.Y) * sz.Y + math.abs(l.Y) * sz.Z) * 0.5
+			local ez = (math.abs(r.Z) * sz.X + math.abs(u.Z) * sz.Y + math.abs(l.Z) * sz.Z) * 0.5
+			local lo = Vector3.new(c.X - ex, c.Y - ey, c.Z - ez)
+			local hi = Vector3.new(c.X + ex, c.Y + ey, c.Z + ez)
+			mn = mn and Vector3.new(math.min(mn.X, lo.X), math.min(mn.Y, lo.Y), math.min(mn.Z, lo.Z)) or lo
+			mx = mx and Vector3.new(math.max(mx.X, hi.X), math.max(mx.Y, hi.Y), math.max(mx.Z, hi.Z)) or hi
 		end
+		for _, ch in ipairs(model:GetChildren()) do
+			if ch:IsA("BasePart") and ch.Name ~= "HumanoidRootPart" then pcall(grow, ch) end
+		end
+		if mn and mx then
+			self.center = (mn + mx) * 0.5
+			self.bboxH = clampNum(mx.Y - mn.Y, 3, 9)
+			-- 离身体太远的游离部件（没焊上的饰品等）直接隐藏，不参与显示
+			local lim = math.max(8, self.bboxH * 1.6)
+			for _, p in ipairs(self.parts) do
+				local part = p.part
+				if part and part.Parent and (part.Position - self.center).Magnitude > lim then
+					pcall(function() part.Transparency = 1 end)
+				end
+			end
+		else
+			local ok2, cf, size = pcall(function() return model:GetBoundingBox() end)
+			if ok2 and cf and size then
+				self.center = cf.Position
+				self.bboxH = clampNum(size.Y, 3, 9)
+			end
+		end
+		self._key = nil
 		self:apply()
 	end)
 end
@@ -7168,7 +7913,14 @@ function Main.fetchPresence(userIds)
 			end
 		end
 	end
-	if engineOk then return out end
+	if engineOk then
+		-- GetFriendsOnlineAsync 只返回在线好友：没出现在里面的就是离线
+		for _, id in ipairs(userIds or {}) do
+			local k = tostring(id)
+			if not out[k] then out[k] = { online = false, locationType = 0, lastLocation = "" } end
+		end
+		return out
+	end
 	local ids = {}
 	for _, id in ipairs(userIds or {}) do
 		local n = tonumber(id)
@@ -7487,7 +8239,11 @@ function Main.buildMine(window)
 	return tab
 end
 
-function Main.build()
+function Main.build(onProgress)
+	local function _report(cur, tot, msg)
+		if type(onProgress) == "function" then pcall(onProgress, cur, tot, msg) end
+		task.wait()
+	end
 	-- 读取上次选择的语言
 	local savedLang = readf(Config.Folder .. "/lang.txt")
 	if savedLang then
@@ -7523,7 +8279,7 @@ function Main.build()
 		Settings = true,
 		AutoLoad = false,
 		GuiName = "WuScriptOasisUI",
-		Visible = true,
+		Visible = (not Main._introActive),
 		User = {
 			Name = (me and me.DisplayName) or nil,
 			Subtitle = "我的信息 · @" .. tostring(me and me.Name or ""),
@@ -7542,25 +8298,35 @@ function Main.build()
 	-- 2.6.0：长描述默认隐藏（用户手动打开过就尊重保存值）
 	if Window.Interface.Descriptions == nil then Window.Interface.Descriptions = false end
 
+	local groups, order = Features.byCategory()
+	local validOrders = {}
+	for _, name in ipairs(order) do
+		local arr = groups[name]
+		if arr and #arr > 0 then table.insert(validOrders, name) end
+	end
+	-- 步骤：欢迎页(1) + 各分类页(#validOrders) + 关于页(1) + 我的页(1)
+	local _step, _total = 0, (#validOrders + 3)
+
 	-- 2.6.3：欢迎页放在侧边栏最上方并默认打开（单列布局）
+	_step += 1
+	_report(_step, _total, "正在构建 欢迎页...")
 	local okW, errW = pcall(Main.buildWelcome, Window)
 	if not okW then warn("[巫 script] 欢迎页构建失败：" .. tostring(errW)) end
 
-	-- 分类页（逐个 pcall 保护，并确保不会因单个分类异常丢掉全部标签页）
-	local groups, order = Features.byCategory()
+	-- 分类页（逐个 pcall 保护 + 逐帧让出，避免单帧卡顿）
 	local builtTabs = 0
-	for _, name in ipairs(order) do
+	for i, name in ipairs(validOrders) do
 		local arr = groups[name]
-		if arr and #arr > 0 then
-			local ok, err = pcall(Main.buildCategory, name, arr)
-			if ok then
-				builtTabs += 1
-			else
-				warn("[巫 script] 分类「" .. tostring(name) .. "」构建失败：" .. tostring(err))
-				pcall(function()
-					game:GetService("StarterGui"):SetCore("SendNotification", { Title = Config.Name, Text = "分类失败：" .. tostring(name) .. " " .. tostring(err):sub(1, 50), Duration = 8 })
-				end)
-			end
+		_step += 1
+		_report(_step, _total, "正在加载 " .. tostring(name) .. " (" .. i .. "/" .. #validOrders .. ")")
+		local ok, err = pcall(Main.buildCategory, name, arr)
+		if ok then
+			builtTabs += 1
+		else
+			warn("[巫 script] 分类「" .. tostring(name) .. "」构建失败：" .. tostring(err))
+			pcall(function()
+				game:GetService("StarterGui"):SetCore("SendNotification", { Title = Config.Name, Text = "分类失败：" .. tostring(name) .. " " .. tostring(err):sub(1, 50), Duration = 8 })
+			end)
 		end
 	end
 	if builtTabs == 0 then
@@ -7570,6 +8336,8 @@ function Main.build()
 		end)
 	end
 
+	_step += 1
+	_report(_step, _total, "正在构建 关于与设置...")
 	-- 关于页（2.6.0：分组只保留展开，不带开关）
 	local about = Window:Tab({ Title = Main.tr("关于"), Icon = "info", Columns = 2 })
 	about.WuAdaptive = true
@@ -7634,7 +8402,7 @@ function Main.build()
 		Main.sfxOn = v and true or false
 		if Main.sfxOn then playToggleSfx(true) end
 	end })
-	glassMod:Slider({ Title = Main.tr("音效音量"), Min = 0, Max = 40, Default = 14, Step = 2, Suffix = "%", Flag = "wu_sfx_vol", Callback = function(v)
+	glassMod:Slider({ Title = Main.tr("音效音量"), Min = 0, Max = 80, Default = 24, Step = 2, Suffix = "%", Flag = "wu_sfx_vol", Callback = function(v)
 		Main.sfxVolume = (tonumber(v) or 14) / 100
 	end })
 	glassMod:Button({ Title = "试听开关音效", Callback = function() playToggleSfx(true) end })
@@ -7670,6 +8438,8 @@ function Main.build()
 		Main.Destroy()
 	end })
 
+	_step += 1
+	_report(_step, _total, "正在加载 个人资料与好友...")
 	-- 2.6.x：「我的」页签（3D 形象 / 我的资料 / 好友）—— 放在脚本最后一个板块
 	local okM, errM = pcall(Main.buildMine, Window)
 	if not okM then warn("[巫 script] 我的页构建失败：" .. tostring(errM)) end
@@ -7732,6 +8502,10 @@ function Main.Destroy()
 	Perf.destroy()
 	Main.destroyBlur()
 	if Main.gate then pcall(function() Main.gate:Destroy() end) Main.gate = nil end
+	Main._introActive = false
+	if Main.introGui then pcall(function() Main.introGui:Destroy() end) Main.introGui = nil end
+	if Main.projDlgGui then pcall(function() Main.projDlgGui:Destroy() end) Main.projDlgGui = nil end
+	local _ib = Lighting:FindFirstChild("WuScriptIntroBlur") if _ib then pcall(function() _ib:Destroy() end) end
 	if Main.fsGui then pcall(function() Main.fsGui:Destroy() end) Main.fsGui = nil end
 	if Main.langGui then pcall(function() Main.langGui:Destroy() end) Main.langGui = nil end
 	if UI.gui then pcall(function() UI.gui:Destroy() end) end
@@ -7745,21 +8519,86 @@ function Main.Destroy()
 	if env.__WU_UI and env.__WU_UI.Destroy == Main.Destroy then env.__WU_UI = nil end
 end
 
-function Main.loadLib()
-	local ok, res = pcall(function()
-		local src = game:HttpGet(Config.LibUrl)
-		assert(type(src) == "string" and #src > 100 and not src:match("^%s*<"), "下载内容无效")
-		local chunk, err = loadstring(src)
-		assert(chunk, err)
-		return chunk()
+local function isValidOasisSrc(src)
+	return type(src) == "string" and #src > 100 and not src:match("^%s*<")
+end
+
+local function fetchLibWithTimeout(url, timeoutSec)
+	local done, src, err = false, nil, nil
+	task.spawn(function()
+		local ok, res = pcall(function() return game:HttpGet(url) end)
+		if ok then src = res else err = tostring(res) end
+		done = true
 	end)
-	if ok and type(res) == "table" and type(res.CreateWindow) == "function" then
-		Oasis = res
-		Lib = res
-		pcall(Main.setupPixelFont)
-		return true
+	local t0 = os.clock()
+	while not done and (os.clock() - t0 < (timeoutSec or 8)) and Main.alive do
+		task.wait(0.05)
 	end
-	local why = ok and "库返回了无效内容" or tostring(res)
+	if not done then return nil, "请求超时" end
+	if not isValidOasisSrc(src) then return nil, err or "下载内容无效" end
+	return src, nil
+end
+
+function Main.loadLib()
+	local cacheFile = (Config.Folder or "WuScript") .. "/oasis_cache.lua"
+	local function tryRun(src)
+		if not isValidOasisSrc(src) then return false, "源码无效" end
+		local ok, res = pcall(function()
+			local chunk, err = loadstring(src)
+			assert(chunk, err)
+			return chunk()
+		end)
+		if ok and type(res) == "table" and type(res.CreateWindow) == "function" then
+			Oasis = res
+			Lib = res
+			pcall(Main.setupPixelFont)
+			return true, nil
+		end
+		return false, ok and "库返回了无效内容" or tostring(res)
+	end
+
+	-- 1) 优先复用内存缓存（重复执行秒开，不再卡在拉取 OasisUI）
+	if isValidOasisSrc(env.__WU_OASIS_SRC) then
+		local ok = tryRun(env.__WU_OASIS_SRC)
+		if ok then return true end
+		env.__WU_OASIS_SRC = nil
+	end
+
+	-- 2) 其次尝试本地文件缓存
+	local diskSrc = nil
+	pcall(function()
+		if type(readf) == "function" then diskSrc = readf(cacheFile) end
+	end)
+	if isValidOasisSrc(diskSrc) then
+		local ok = tryRun(diskSrc)
+		if ok then
+			env.__WU_OASIS_SRC = diskSrc
+			return true
+		end
+	end
+
+	-- 3) 网络拉取（带超时保护，自动重试 1 次）
+	local lastErr = nil
+	for attempt = 1, 2 do
+		if not Main.alive then return false end
+		local src, ferr = fetchLibWithTimeout(Config.LibUrl, 8)
+		if src then
+			local ok, rerr = tryRun(src)
+			if ok then
+				env.__WU_OASIS_SRC = src
+				pcall(function()
+					if type(writef) == "function" then writef(cacheFile, src) end
+				end)
+				return true
+			end
+			lastErr = rerr
+		else
+			lastErr = ferr
+		end
+		if attempt == 1 and Main.alive then task.wait(0.4) end
+	end
+
+	local why = tostring(lastErr or "未知错误")
 	warn("[巫 script] OasisUI 加载失败：" .. why)
 	pcall(function()
 		game:GetService("StarterGui"):SetCore("SendNotification", { Title = Config.Name, Text = "OasisUI 加载失败：" .. why:sub(1, 80), Duration = 8 })
@@ -7768,22 +8607,388 @@ function Main.loadLib()
 end
 
 env.__WU_UI = { Destroy = Main.Destroy, Features = Features, Notify = Notify, Config = Config, Main = Main }
-Main.keyGate(function()
-	if not Main.alive then return end
-	if not Main.loadLib() then Main.Destroy() return end
-	local ok, err = pcall(Main.build)
-	Main.blurSrc.gate = false
-	pcall(Main.refreshBlur)
-	if not ok then
-		warn("[巫 script] OasisUI 界面构建失败：" .. tostring(err))
-		pcall(function()
-			game:GetService("StarterGui"):SetCore("SendNotification", { Title = Config.Name, Text = "界面构建失败：" .. tostring(err):sub(1, 90), Duration = 10 })
-		end)
+-- ---------- 纯代码文字 + 全屏模糊开场动画（真加载） ----------
+function Main.playIntroAndLoad()
+	local cfg = Config.IntroAnim or {}
+	if cfg.Enabled == false then
+		Main._introActive = false
+		if not Main.loadLib() then Main.Destroy() return end
+		local ok, err = pcall(Main.build)
+		Main.blurSrc.gate = false
+		pcall(Main.refreshBlur)
+		if not ok then
+			warn("[巫 script] OasisUI 界面构建失败：" .. tostring(err))
+			return
+		end
+		if env.__WU_UI then env.__WU_UI.Lib = Oasis end
+		Main.enhanceOasis()
+		pcall(Main.playSfx, "success")
+		Notify.push(Config.Name, "OasisUI + Liquid Glass 已加载", "success")
+		task.delay(1.5, function() if Main.alive then Main.prompts() end end)
 		return
 	end
-	if env.__WU_UI then env.__WU_UI.Lib = Oasis end
-	Main.enhanceOasis()
-	Notify.push(Config.Name, "OasisUI + Liquid Glass 已加载", "success")
-	task.delay(1.5, function() if Main.alive then Main.prompts() end end)
+
+	Main._introActive = true
+	local startClock = os.clock()
+	local targetBlur = tonumber(cfg.BlurSize) or 24
+	local soundDur = tonumber(cfg.SoundDuration) or 6.0
+	local minDur = tonumber(cfg.MinDuration) or 1.15
+
+	-- 开场期间持续压住 OasisUI 的 ScreenGui，保证动画没播完绝不提前弹窗
+	local hiddenOasisGuis = {}
+	local function suppressOasisGuis()
+		local g = findOasisGui()
+		if g and g.Enabled then
+			g.Enabled = false
+			hiddenOasisGuis[g] = true
+		end
+	end
+	local function restoreOasisGuis()
+		local g = findOasisGui()
+		if g then
+			pcall(function() g.Enabled = true end)
+		end
+		for og in pairs(hiddenOasisGuis) do
+			if og and og.Parent then
+				pcall(function() og.Enabled = true end)
+			end
+		end
+		if Main.window then
+			pcall(function()
+				if type(Main.window.SetVisible) == "function" then
+					Main.window:SetVisible(true)
+				elseif type(Main.window.Toggle) == "function" then
+					-- 仅在面板不可见时切换
+					if Main.oasisPanel and not Main.oasisPanel.Visible then
+						Main.window:Toggle()
+					end
+				end
+			end)
+		end
+		if Main.oasisPanel and Main.oasisPanel.Parent then
+			pcall(function() Main.oasisPanel.Visible = true end)
+		end
+	end
+
+	task.spawn(function()
+		while Main._introActive and Main.alive do
+			pcall(suppressOasisGuis)
+			task.wait(0.03)
+		end
+	end)
+
+	-- 清理历次重复执行残留的开场遮罩与模糊，避免叠加卡死
+	local function sweepStaleIntro()
+		local parents = {}
+		pcall(function() parents[#parents + 1] = UI.guiParent() end)
+		pcall(function() if gethui then parents[#parents + 1] = gethui() end end)
+		pcall(function() parents[#parents + 1] = game:GetService("CoreGui") end)
+		pcall(function() if me then parents[#parents + 1] = me:FindFirstChildOfClass("PlayerGui") end end)
+		for _, par in ipairs(parents) do
+			if par then
+				for _, ch in ipairs(par:GetChildren()) do
+					if ch.Name == "WuScriptIntro" then pcall(function() ch:Destroy() end) end
+				end
+			end
+		end
+		for _, ch in ipairs(Lighting:GetChildren()) do
+			if ch.Name == "WuScriptIntroBlur" then pcall(function() ch:Destroy() end) end
+		end
+	end
+	sweepStaleIntro()
+	-- 创建独立全屏模糊（与 WuScriptGateBlur 互不干扰）
+	local oldBlur = Lighting:FindFirstChild("WuScriptIntroBlur")
+	if oldBlur then pcall(function() oldBlur:Destroy() end) end
+	local blur = new("BlurEffect", { Name = "WuScriptIntroBlur", Size = 0, Enabled = true }, Lighting)
+	TweenService:Create(blur, TweenInfo.new(0.42, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = targetBlur }):Play()
+
+	-- 创建最顶层纯文字开场界面
+	local oldGui = Main.introGui
+	if oldGui then pcall(function() oldGui:Destroy() end) end
+	local sg = new("ScreenGui", {
+		Name = "WuScriptIntro",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		DisplayOrder = 10000,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	})
+	pcall(function() if syn and syn.protect_gui then syn.protect_gui(sg) end end)
+	sg.Parent = UI.guiParent()
+	Main.introGui = sg
+
+	-- 极淡暗色磨砂底幕，确保在亮场景下白字依然清晰
+	local backdrop = new("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = RGB(8, 11, 18),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Active = true,
+	}, sg)
+	TweenService:Create(backdrop, TweenInfo.new(0.38, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 0.42 }):Play()
+
+	local vp = (WS.CurrentCamera and WS.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+	local isNarrow = vp.X < 700
+	local titleSize = isNarrow and 40 or 54
+
+	local holder = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(isNarrow and 300 or 440, 148),
+		BackgroundTransparency = 1,
+	}, backdrop)
+	local scale = new("UIScale", { Scale = 0.9 }, holder)
+	TweenService:Create(scale, TweenInfo.new(0.48, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+
+	local title = new("TextLabel", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 0),
+		Size = UDim2.new(1, 0, 0, titleSize + 10),
+		BackgroundTransparency = 1,
+		Text = tostring(cfg.Title or Config.Name),
+		TextColor3 = RGB(246, 250, 255),
+		TextTransparency = 1,
+		Font = Enum.Font.GothamBlack,
+		TextSize = titleSize,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextStrokeColor3 = RGB(120, 170, 255),
+		TextStrokeTransparency = 1,
+	}, holder)
+
+	local shimmer = new("UIGradient", {
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, RGB(215, 228, 250)),
+			ColorSequenceKeypoint.new(0.45, RGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(0.55, RGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(1, RGB(180, 206, 245)),
+		}),
+		Offset = Vector2.new(-0.8, 0),
+	}, title)
+
+	local divider = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, titleSize + 14),
+		Size = UDim2.fromOffset(0, 1),
+		BackgroundColor3 = RGB(210, 228, 255),
+		BackgroundTransparency = 0.35,
+		BorderSizePixel = 0,
+	}, holder)
+
+	local subtitle = new("TextLabel", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, titleSize + 24),
+		Size = UDim2.new(1, 0, 0, 18),
+		BackgroundTransparency = 1,
+		Text = tostring(cfg.Subtitle or ("by " .. Config.Author .. " · v" .. Config.Version)),
+		TextColor3 = RGB(196, 210, 232),
+		TextTransparency = 1,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Center,
+	}, holder)
+
+	local trackW = isNarrow and 180 or 220
+	local track = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, titleSize + 54),
+		Size = UDim2.fromOffset(trackW, 2),
+		BackgroundColor3 = RGB(255, 255, 255),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	}, holder)
+	corner(track, 2)
+
+	local fill = new("Frame", {
+		Size = UDim2.fromScale(0, 1),
+		BackgroundColor3 = RGB(224, 238, 255),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	}, track)
+	corner(fill, 2)
+
+	local status = new("TextLabel", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, titleSize + 64),
+		Size = UDim2.new(1, 0, 0, 16),
+		BackgroundTransparency = 1,
+		Text = "正在初始化...",
+		TextColor3 = RGB(168, 184, 208),
+		TextTransparency = 1,
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Center,
+	}, holder)
+
+	-- 文字入场动画
+	TweenService:Create(title, TweenInfo.new(0.4, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { TextTransparency = 0, TextStrokeTransparency = 0.84 }):Play()
+	TweenService:Create(divider, TweenInfo.new(0.48, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = UDim2.fromOffset(isNarrow and 110 or 148, 1) }):Play()
+	TweenService:Create(subtitle, TweenInfo.new(0.42, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { TextTransparency = 0.15 }):Play()
+	TweenService:Create(track, TweenInfo.new(0.32, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 0.82 }):Play()
+	TweenService:Create(fill, TweenInfo.new(0.32, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 0.08 }):Play()
+	TweenService:Create(status, TweenInfo.new(0.32, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { TextTransparency = 0.15 }):Play()
+	TweenService:Create(shimmer, TweenInfo.new(0.95, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Offset = Vector2.new(0.8, 0) }):Play()
+
+	-- 播放指定开场音效（等音频加载完成再起播，再精确计时 0.6s 淡出停止）
+	local introSound
+	if type(cfg.SoundId) == "string" and cfg.SoundId ~= "" then
+		task.spawn(function()
+			local okS, snd = pcall(function()
+				local svc = game:GetService("SoundService")
+				return new("Sound", {
+					Name = "WuScriptIntroSfx",
+					SoundId = cfg.SoundId,
+					Volume = math.clamp(tonumber(cfg.SoundVolume) or 3.0, 0, 10),
+					Looped = false,
+				}, svc)
+			end)
+			if not (okS and snd) then return end
+			introSound = snd
+			pcall(function()
+				local cp = game:GetService("ContentProvider")
+				cp:PreloadAsync({ snd })
+			end)
+			if not snd.IsLoaded then
+				local wt = os.clock()
+				while not snd.IsLoaded and (os.clock() - wt < 2.0) and Main.alive and snd.Parent do
+					task.wait(0.05)
+				end
+			end
+			if not (Main.alive and snd.Parent) then
+				pcall(function() snd:Destroy() end)
+				return
+			end
+			if not snd.IsLoaded then
+				warn("[巫 script] 开场音效未能加载：" .. tostring(cfg.SoundId))
+				pcall(function() snd:Destroy() end)
+				return
+			end
+			local startPos = math.max(0, tonumber(cfg.SoundStart) or 0)
+			if startPos > 0 then pcall(function() snd.TimePosition = startPos end) end
+			pcall(function() snd:Play() end)
+			local actualDur = math.min(soundDur, (snd.TimeLength > 0 and math.max(0.2, snd.TimeLength - startPos) or soundDur))
+			local fadeLen = math.min(0.8, actualDur * 0.25)
+			local fadeAt = math.max(0.05, actualDur - fadeLen)
+			task.delay(fadeAt, function()
+				if snd and snd.Parent then
+					pcall(function()
+						TweenService:Create(snd, TweenInfo.new(fadeLen, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Volume = 0 }):Play()
+					end)
+				end
+			end)
+			task.delay(actualDur + 0.05, function()
+				if snd and snd.Parent then
+					pcall(function() snd:Stop() snd:Destroy() end)
+				end
+			end)
+		end)
+	end
+
+	local function setProgress(frac, labelText)
+		local f = math.clamp(tonumber(frac) or 0, 0, 1)
+		if status and status.Parent and labelText then status.Text = labelText end
+		if fill and fill.Parent then
+			TweenService:Create(fill, TweenInfo.new(0.18, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = UDim2.fromScale(f, 1) }):Play()
+		end
+	end
+
+	local function finishIntro(revealUi)
+		-- 保证开场动画和音效完整播完
+		local elapsed = os.clock() - startClock
+		if elapsed < minDur then task.wait(minDur - elapsed) end
+		-- 音效由自身的 0.6s 定时器淡出并销毁，避免提前截断
+		-- 退场：文字淡出 + 模糊散开
+		if sg and sg.Parent then
+			local outInfo = TweenInfo.new(0.42, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+			TweenService:Create(scale, outInfo, { Scale = 1.04 }):Play()
+			TweenService:Create(title, outInfo, { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
+			TweenService:Create(divider, outInfo, { Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 1 }):Play()
+			TweenService:Create(subtitle, outInfo, { TextTransparency = 1 }):Play()
+			TweenService:Create(track, outInfo, { BackgroundTransparency = 1 }):Play()
+			TweenService:Create(fill, outInfo, { BackgroundTransparency = 1 }):Play()
+			TweenService:Create(status, outInfo, { TextTransparency = 1 }):Play()
+			TweenService:Create(backdrop, outInfo, { BackgroundTransparency = 1 }):Play()
+		end
+		if blur and blur.Parent then
+			TweenService:Create(blur, TweenInfo.new(0.5, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = 0 }):Play()
+		end
+		task.wait(0.32)
+		Main._introActive = false
+		if revealUi and Main.alive then
+			restoreOasisGuis()
+		end
+		task.wait(0.2)
+		if sg and sg.Parent then pcall(function() sg:Destroy() end) end
+		if Main.introGui == sg then Main.introGui = nil end
+		if blur and blur.Parent then pcall(function() blur:Destroy() end) end
+	end
+
+	-- 真加载流程（全部在隐藏状态下分帧完成，动画播完才显示主界面）
+	task.spawn(function()
+		setProgress(0.06, "正在拉取 OasisUI 框架...")
+		task.wait()
+		if not Main.alive then finishIntro(false) return end
+		if not Main.loadLib() then
+			setProgress(1, "OasisUI 加载失败")
+			task.wait(0.6)
+			finishIntro(false)
+			Main.Destroy()
+			return
+		end
+
+		setProgress(0.2, "正在准备主界面...")
+		task.wait()
+		if not Main.alive then finishIntro(false) return end
+
+		local ok, err = pcall(Main.build, function(cur, tot, msg)
+			local frac = 0.2 + 0.62 * (cur / math.max(tot, 1))
+			setProgress(frac, msg)
+			pcall(suppressOasisGuis)
+		end)
+		Main.blurSrc.gate = false
+		pcall(Main.refreshBlur)
+		if not ok then
+			warn("[巫 script] OasisUI 界面构建失败：" .. tostring(err))
+			setProgress(1, "界面构建失败")
+			pcall(function()
+				game:GetService("StarterGui"):SetCore("SendNotification", { Title = Config.Name, Text = "界面构建失败：" .. tostring(err):sub(1, 90), Duration = 10 })
+			end)
+			task.wait(0.5)
+			finishIntro(false)
+			return
+		end
+
+		pcall(suppressOasisGuis)
+		if env.__WU_UI then env.__WU_UI.Lib = Oasis end
+		setProgress(0.86, "正在应用液态玻璃增强...")
+		Main.enhanceOasis()
+
+		-- 等待 OasisUI 主面板就绪并被增强（最多等待 1.5s，绝不卡死）
+		local waitT = os.clock()
+		while Main.alive and not Main.oasisPanel and (os.clock() - waitT < 1.5) do
+			pcall(suppressOasisGuis)
+			task.wait(0.05)
+		end
+
+		-- 预热 2 帧
+		setProgress(0.95, "正在预热界面渲染...")
+		local rs = game:GetService("RunService")
+		for _ = 1, 2 do
+			pcall(suppressOasisGuis)
+			local okR = pcall(function() rs.RenderStepped:Wait() end)
+			if not okR then task.wait(0.03) end
+		end
+		if not Main.alive then finishIntro(false) return end
+
+		setProgress(1, "准备就绪")
+		finishIntro(true)
+		if not Main.alive then return end
+		pcall(Main.playSfx, "success")
+		Notify.push(Config.Name, "OasisUI + Liquid Glass 已加载", "success")
+		task.delay(1.2, function() if Main.alive then Main.prompts() end end)
+	end)
+end
+
+Main.keyGate(function()
+	if not Main.alive then return end
+	Main.playIntroAndLoad()
 end)
 return "WU_OASISUI_READY"
