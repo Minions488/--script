@@ -5368,14 +5368,13 @@ Main.findOasisGui = findOasisGui
 
 local function findMainPanel(gui)
 	if not gui then return nil end
-	-- 优先取 OasisUI 的窗口根节点（Name = "Window"）
+	-- 优先取 OasisUI 的窗口根节点（Name = "Window"），避免把超长卡片误当主面板
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("Frame") and d.Name == "Window" and d.Visible then return d end
 	end
 	local best, bestArea = nil, 0
 	for _, d in ipairs(gui:GetDescendants()) do
-		if (d:IsA("Frame") or d:IsA("CanvasGroup")) and d.Visible and d.AbsoluteSize.X >= 320 and d.AbsoluteSize.Y >= 220
-			and string.sub(d.Name, 1, 2) ~= "Wu" then
+		if d:IsA("Frame") and d.Visible and d.AbsoluteSize.X >= 320 and d.AbsoluteSize.Y >= 220 then
 			-- 跳过滚动列里的卡片（自动高度会和扫光层形成反馈）
 			local pn = d.Parent and d.Parent.Name or ""
 			if pn ~= "Column1" and pn ~= "Column2" then
@@ -5386,22 +5385,7 @@ local function findMainPanel(gui)
 			end
 		end
 	end
-	-- 找到的可能只是窗口里的内容区：向上爬到真正的窗口外框（有背景/圆角/描边的最外层容器），
-	-- 否则液态玻璃的白色渐变边框会贴在内容区上，变成一圈直角白框
-	if best then
-		for _ = 1, 4 do
-			local p = best.Parent
-			if p and (p:IsA("Frame") or p:IsA("CanvasGroup")) and string.sub(p.Name, 1, 2) ~= "Wu"
-				and (p:FindFirstChildOfClass("UICorner") or p:FindFirstChildOfClass("UIStroke") or p.BackgroundTransparency < 0.999) then
-				best = p
-			else
-				break
-			end
-		end
-		pcall(function()
-			print(string.format("[巫 script] 主面板 = %s (%s) %dx%d", best.Name, best.ClassName, best.AbsoluteSize.X, best.AbsoluteSize.Y))
-		end)
-	end
+	if best then pcall(function() print(string.format("[巫 script] 主面板 = %s (%s) %dx%d", best.Name, best.ClassName, best.AbsoluteSize.X, best.AbsoluteSize.Y)) end) end
 	return best
 end
 
@@ -6649,9 +6633,6 @@ function Main.fixSectionBorders(gui)
 		local cls = d.ClassName
 		if cls == "Frame" or cls == "ScrollingFrame" or cls == "CanvasGroup" then
 			pcall(soften, d)
-		elseif cls == "UIStroke" and d.Name == "WuGlassRim" and panel and d.Parent ~= panel then
-			-- 白色渐变边框只允许贴在最外层窗口上
-			pcall(function() d:Destroy() end)
 		end
 	end
 end
@@ -7509,8 +7490,6 @@ function AvatarViewer.new(parent, height)
 			self._sg = sg
 		end
 		if sg and not sg.Enabled then return end
-		local pn = Main.oasisPanel
-		if pn and pn.Parent and not pn.Visible and sg == Main.oasisGui then return end
 		local now = os.clock()
 		if not self.dragging then
 			if math.abs(self.velYaw) > 0.0006 then
