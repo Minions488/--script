@@ -3234,6 +3234,49 @@ Main.glassSweepOn = true
 Main.glassTextCrisp = false
 Main.animOn = true
 
+-- 循环动画统一管理：交给引擎 Tween 播放（跟随刷新率，不再用定时循环逐帧改属性），
+-- 看不见（切页 / 收起窗口）或关闭「更多界面动画」时自动暂停
+function Main.isShown(o)
+	while o do
+		if o:IsA("ScreenGui") then return o.Enabled end
+		if o:IsA("GuiObject") and not o.Visible then return false end
+		o = o.Parent
+	end
+	return false
+end
+Main.loops = {}
+function Main.loopAnim(key, obj, ...)
+	local old = Main.loops[key]
+	if old then for _, t in ipairs(old.tweens) do pcall(function() t:Cancel() end) end end
+	Main.loops[key] = { obj = obj, tweens = { ... }, on = false, gone = 0 }
+	if Main._loopRunning then return end
+	Main._loopRunning = true
+	task.spawn(function()
+		while Main.alive do
+			for k, e in pairs(Main.loops) do
+				if not e.obj.Parent then
+					e.gone += 1
+					if e.gone > 12 then
+						for _, t in ipairs(e.tweens) do pcall(function() t:Cancel() end) end
+						Main.loops[k] = nil
+					end
+				else
+					e.gone = 0
+					local want = Main.animOn ~= false and Main.isShown(e.obj)
+					if want ~= e.on then
+						e.on = want
+						for _, t in ipairs(e.tweens) do pcall(function() if want then t:Play() else t:Pause() end end) end
+					end
+				end
+			end
+			task.wait(0.25)
+		end
+		for _, e in pairs(Main.loops) do for _, t in ipairs(e.tweens) do pcall(function() t:Cancel() end) end end
+		Main.loops = {}
+		Main._loopRunning = false
+	end)
+end
+
 -- 2.6.x：功能分类页自适应列数——窗口拉得宽 → 一列；拉得很窄 → 两列（随窗口右下角拖动实时切换）
 Main._colCount = 1
 
@@ -5064,11 +5107,9 @@ function Main.applyBg(choice)
 		img.Image = asset
 		img.Visible = true
 		-- 背景缓慢缩放（Ken Burns 动效）
-		if Main.animOn ~= false then
-			img.Size = UDim2.fromScale(1.0, 1.0)
-			local zt = TweenService:Create(img, TweenInfo.new(16, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Size = UDim2.fromScale(1.08, 1.08) })
-			zt:Play()
-		end
+		img.Size = UDim2.fromScale(1.0, 1.0)
+		Main.loopAnim("bgzoom", img,
+			TweenService:Create(img, TweenInfo.new(16, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Size = UDim2.fromScale(1.08, 1.08) }))
 	end)
 end
 
@@ -5172,97 +5213,27 @@ local function applyGlassToCircle(d)
 	local sc = d:FindFirstChildOfClass("UIScale")
 	if sc then sc.Scale = 1 end
 	-- 绑定小悬浮球：吸收/放出主 UI 的流畅缩放动画 + 球体闪烁 + 专属音效
-	local function pulseBall(ballObj, dur)
+	local function pulseBall(ballObj)
 		if not ballObj or not ballObj.Parent then return end
-		dur = dur or 0.36
 		local bScale = ballObj:FindFirstChild("WuBallAbsorbScale")
 		if not bScale then
 			bScale = new("UIScale", { Name = "WuBallAbsorbScale", Scale = 1 }, ballObj)
 		end
-		local rim = ballObj:FindFirstChild("WuBallGlassRim")
-		local sheen = ballObj:FindFirstChild("WuBallGlassSheen")
-		task.spawn(function()
-			for i = 1, 2 do
-				if not (ballObj and ballObj.Parent) then break end
-				local tUp = TweenInfo.new(dur * 0.24, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
-				local tDn = TweenInfo.new(dur * 0.24, Enum.EasingStyle.Sine, Enum.EasingDirection.In)
-				TweenService:Create(bScale, tUp, { Scale = (i == 1) and 1.18 or 1.10 }):Play()
-				if rim and rim.Parent then
-					TweenService:Create(rim, tUp, { Thickness = 2.6, Transparency = 0.0 }):Play()
-				end
-				if sheen and sheen.Parent then
-					TweenService:Create(sheen, tUp, { BackgroundTransparency = 0.22 }):Play()
-				end
-				task.wait(dur * 0.24)
-				if not (ballObj and ballObj.Parent) then break end
-				TweenService:Create(bScale, tDn, { Scale = 1.0 }):Play()
-				if rim and rim.Parent then
-					TweenService:Create(rim, tDn, { Thickness = 1.35, Transparency = 0.14 }):Play()
-				end
-				if sheen and sheen.Parent then
-					TweenService:Create(sheen, tDn, { BackgroundTransparency = 0.78 }):Play()
-				end
-				task.wait(dur * 0.24)
+		-- 按下缩一下再回弹；连点时新 Tween 自动接替旧的，不会叠加
+		local quick = TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		local back = TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		bScale.Scale = 1
+		local down = TweenService:Create(bScale, quick, { Scale = 0.86 })
+		down.Completed:Connect(function(state)
+			if state ~= Enum.PlaybackState.Cancelled and bScale.Parent then
+				TweenService:Create(bScale, back, { Scale = 1 }):Play()
 			end
 		end)
-	end
-
-	local function ballTargetPos(panel, ballObj)
-		local par = panel.Parent
-		if not (par and par:IsA("GuiObject")) then return panel.Position end
-		local pAbs = par.AbsolutePosition
-		local bCenter = ballObj.AbsolutePosition + ballObj.AbsoluteSize * 0.5
-		local relX = bCenter.X - pAbs.X
-		local relY = bCenter.Y - pAbs.Y
-		local ap = panel.AnchorPoint
-		local sz = panel.AbsoluteSize
-		return UDim2.fromOffset(
-			relX - (0.5 - ap.X) * sz.X,
-			relY - (0.5 - ap.Y) * sz.Y
-		)
-	end
-
-	local function animatePanelWithBall(ballObj, wantOpen)
-		local panel = Main.oasisPanel
-		if not (panel and panel.Parent) then return end
-		if Main._ballAnimating then return end
-		Main._ballAnimating = true
-
-		local pScale = panel:FindFirstChild("WuPanelAbsorbScale")
-		if not pScale then
-			pScale = new("UIScale", { Name = "WuPanelAbsorbScale", Scale = 1 }, panel)
-		end
-
-		if wantOpen then
-			Main.playSfx("ballOpen")
-			pulseBall(ballObj, 0.42)
-			local restPos = Main._panelRestPos or panel.Position
-			local fromPos = ballTargetPos(panel, ballObj)
-			panel.Position = fromPos
-			pScale.Scale = 0.06
-			panel.Visible = true
-			local twInfo = TweenInfo.new(0.40, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-			TweenService:Create(pScale, twInfo, { Scale = 1.0 }):Play()
-			TweenService:Create(panel, twInfo, { Position = restPos }):Play()
-			task.delay(0.42, function()
-				Main._ballAnimating = false
-			end)
-		else
-			Main.playSfx("ballClose")
-			pulseBall(ballObj, 0.38)
-			Main._panelRestPos = panel.Position
-			local toPos = ballTargetPos(panel, ballObj)
-			local twInfo = TweenInfo.new(0.36, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
-			TweenService:Create(pScale, twInfo, { Scale = 0.06 }):Play()
-			TweenService:Create(panel, twInfo, { Position = toPos }):Play()
-			task.delay(0.37, function()
-				if panel and panel.Parent then
-					panel.Visible = false
-					pScale.Scale = 1.0
-					if Main._panelRestPos then panel.Position = Main._panelRestPos end
-				end
-				Main._ballAnimating = false
-			end)
+		down:Play()
+		local rim = ballObj:FindFirstChild("WuBallGlassRim")
+		if rim then
+			rim.Thickness, rim.Transparency = 2.4, 0
+			TweenService:Create(rim, back, { Thickness = 1.35, Transparency = 0.14 }):Play()
 		end
 	end
 
@@ -5275,16 +5246,10 @@ local function applyGlassToCircle(d)
 		btn.Activated:Connect(function()
 			if not Main.alive then return end
 			if Main._ballLastDragAt and (os.clock() - Main._ballLastDragAt) < 0.18 then return end
+			-- 窗口开合交给 OasisUI 自己的滑动动画，这里只做按压反馈和音效，避免两套动画互相打架
 			local panel = Main.oasisPanel
-			if not (panel and panel.Parent) then
-				Main.playSfx("ballOpen")
-				return
-			end
-			-- 稍等 1 帧避免与 OasisUI 自带切换冲突，然后由吸收/放出动画接管显隐
-			local wasOpen = panel.Visible
-			task.defer(function()
-				animatePanelWithBall(d, not wasOpen)
-			end)
+			Main.playSfx((panel and panel.Visible) and "ballClose" or "ballOpen")
+			pulseBall(d)
 		end)
 	end
 	if d:IsA("GuiButton") then
@@ -5771,16 +5736,18 @@ function Main.playEntrance(pageFrame)
 				if card:IsA("GuiObject") and card.Name == "Module" then
 					i += 1
 					local sc = card:FindFirstChild("WuEntranceScale")
-					if not sc then
-						sc = new("UIScale", { Name = "WuEntranceScale", Scale = 1 }, card)
+					-- 只给首屏前几张卡片做入场：缩放会让库每帧重新排版，卡片一多就掉帧
+					if i <= 6 then
+						if not sc then sc = new("UIScale", { Name = "WuEntranceScale", Scale = 1 }, card) end
+						sc.Scale = 0.96
+						task.delay((i - 1) * 0.03, function()
+							if sc.Parent then
+								TweenService:Create(sc, TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+							end
+						end)
+					elseif sc then
+						sc.Scale = 1
 					end
-					sc.Scale = 0.92
-					task.delay((i - 1) * 0.035, function()
-						if sc and sc.Parent then
-							local tw = TweenService:Create(sc, TweenInfo.new(0.38, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
-							tw:Play()
-						end
-					end)
 				end
 			end
 		end
@@ -5847,18 +5814,8 @@ function Main.enhanceOasis()
 				}),
 			}, rim)
 			-- 边框呼吸微光
-			task.spawn(function()
-				while panel.Parent and Main.alive and rim.Parent do
-					if Main.animOn ~= false and panel.Visible then
-						local a = TweenService:Create(rim, TweenInfo.new(2.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.46 })
-						a:Play(); a.Completed:Wait()
-						local b = TweenService:Create(rim, TweenInfo.new(2.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.25 })
-						b:Play(); b.Completed:Wait()
-					else
-						task.wait(0.6)
-					end
-				end
-			end)
+			Main.loopAnim("rim", panel,
+				TweenService:Create(rim, TweenInfo.new(2.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Transparency = 0.46 }))
 		end
 
 		-- 顶部极淡玻璃高光过渡（无白雾，增加通透层次感）
@@ -7474,6 +7431,19 @@ function AvatarViewer.new(parent, height)
 		end
 	end)
 
+	-- 手指滑出形象区域再抬起时，控件收不到结束事件：这里兜底，否则残留的触点会让之后无法旋转
+	self.upConn = UIS.InputEnded:Connect(function(input)
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.Touch and t ~= Enum.UserInputType.MouseButton1 then return end
+		if not self.dragging and not self.touches[input] then return end
+		self.touches[input] = nil
+		self.pinchDist = nil
+		if next(self.touches) == nil then
+			self.dragging = false
+			lockScroll(false)
+		end
+	end)
+
 	self.conn = RunService.RenderStepped:Connect(function(dt)
 		if not self.root then return end
 		if not self.root.Parent then
@@ -7483,18 +7453,14 @@ function AvatarViewer.new(parent, height)
 			return
 		end
 		self._orphan = 0
-		if not self.viewport.Visible then return end
-		local sg = self._sg
-		if not sg or not sg.Parent then
-			sg = self.root:FindFirstAncestorOfClass("ScreenGui")
-			self._sg = sg
-		end
-		if sg and not sg.Enabled then return end
+		if not Main.isShown(self.viewport) then return end
 		local now = os.clock()
 		if not self.dragging then
 			if math.abs(self.velYaw) > 0.0006 then
-				self.yaw = self.yaw + self.velYaw
-				self.velYaw = self.velYaw * 0.92
+				-- 按真实帧时间计算惯性，高刷和掉帧时手感一致
+				local k = math.min(dt * 60, 4)
+				self.yaw = self.yaw + self.velYaw * k
+				self.velYaw = self.velYaw * 0.92 ^ k
 			elseif now - self.lastDrag > 1.6 and Main.animOn ~= false then
 				self.yaw = self.yaw + dt * 0.5
 			end
@@ -7604,6 +7570,7 @@ end
 
 function AvatarViewer:Destroy()
 	if self.conn then pcall(function() self.conn:Disconnect() end) self.conn = nil end
+	if self.upConn then pcall(function() self.upConn:Disconnect() end) self.upConn = nil end
 	if self.model then pcall(function() self.model:Destroy() end) self.model = nil end
 end
 
@@ -7723,32 +7690,15 @@ local function buildWelcomeLogo(parent)
 		}),
 	}, shine)
 
-	-- 漂浮 + 呼吸
-	task.spawn(function()
-		local t0 = tick()
-		while wrap.Parent and Main.alive do
-			if Main.animOn ~= false then
-				local t = tick() - t0
-				img.Position = UDim2.new(0.5, 0, 0.5, math.sin(t * 1.4) * 3.2)
-				img.Rotation = math.sin(t * 1.0) * 0.35
-			end
-			task.wait(0.03)
-		end
-	end)
-	-- 循环扫光
-	task.spawn(function()
-		while wrap.Parent and Main.alive do
-			if Main.animOn ~= false and wrap.Visible then
-				shine.Position = UDim2.new(-0.3, 0, 0, 0)
-				local tw = TweenService:Create(shine, TweenInfo.new(2.4, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Position = UDim2.new(1.2, 0, 0, 0) })
-				tw:Play()
-				tw.Completed:Wait()
-				task.wait(1.4)
-			else
-				task.wait(0.5)
-			end
-		end
-	end)
+	-- 漂浮 + 轻微摆动 + 循环扫光
+	local sine, inout = Enum.EasingStyle.Sine, Enum.EasingDirection.InOut
+	img.Position = UDim2.new(0.5, 0, 0.5, -3)
+	img.Rotation = -0.35
+	shine.Position = UDim2.new(-0.3, 0, 0, 0)
+	Main.loopAnim("logo", wrap,
+		TweenService:Create(img, TweenInfo.new(2.2, sine, inout, -1, true), { Position = UDim2.new(0.5, 0, 0.5, 3) }),
+		TweenService:Create(img, TweenInfo.new(3.1, sine, inout, -1, true), { Rotation = 0.35 }),
+		TweenService:Create(shine, TweenInfo.new(2.4, sine, inout, -1, false, 1.4), { Position = UDim2.new(1.2, 0, 0, 0) }))
 	return wrap
 end
 
