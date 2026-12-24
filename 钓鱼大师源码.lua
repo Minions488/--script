@@ -1584,29 +1584,43 @@ local function __ZH_CREATE_LIB()
                     end
                     render(val)
 
-                    local sliding = false
+                    local sliding = nil -- 正在拖动本滑条的那个输入对象
+                    local page = wrap:FindFirstAncestorOfClass("ScrollingFrame")
                     local function updateFromX(x)
                         local absPos = barBg.AbsolutePosition.X
                         local absSize = math.max(1, barBg.AbsoluteSize.X)
-                        obj:SetValue(minV + (maxV - minV) * math.clamp((x - absPos) / absSize, 0, 1))
+                        local n = minV + (maxV - minV) * math.clamp((x - absPos) / absSize, 0, 1)
+                        local m = 10 ^ math.max(0, rounding)
+                        n = math.clamp(math.floor(n * m + 0.5) / m, minV, maxV)
+                        if n ~= obj.Value then obj:SetValue(n) end
+                    end
+                    local function isMine(inp)
+                        if not sliding then return false end
+                        if inp == sliding then return true end
+                        return sliding.UserInputType == Enum.UserInputType.MouseButton1
+                            and (inp.UserInputType == Enum.UserInputType.MouseMovement
+                                or inp.UserInputType == Enum.UserInputType.MouseButton1)
                     end
                     barBg.InputBegan:Connect(function(inp)
                         if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
                             playClick()
-                            sliding = true; updateFromX(inp.Position.X)
+                            sliding = inp
+                            if page then page.ScrollingEnabled = false end
+                            updateFromX(inp.Position.X)
                             tw(dot, 0.20, { Size = UDim2.fromOffset(16, 16) }, Enum.EasingStyle.Back)
                             tw(dotHalo, 0.26, { Size = UDim2.fromOffset(30, 30), BackgroundTransparency = 0.72 }, Enum.EasingStyle.Quart)
                         end
                     end)
                     Lib:GiveSignal(UIS.InputChanged:Connect(function(inp)
-                        if sliding and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+                        if isMine(inp) then
                             updateFromX(inp.Position.X)
                         end
                     end))
                     Lib:GiveSignal(UIS.InputEnded:Connect(function(inp)
                         if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-                            if sliding then
-                                sliding = false
+                            if isMine(inp) then
+                                sliding = nil
+                                if page then page.ScrollingEnabled = true end
                                 tw(dot, 0.24, { Size = UDim2.fromOffset(13, 13) }, Enum.EasingStyle.Quart)
                                 tw(dotHalo, 0.38, { Size = UDim2.fromOffset(14, 14), BackgroundTransparency = 1 }, Enum.EasingStyle.Sine)
                             end
@@ -2377,8 +2391,7 @@ local PDCMod = require(RS.Controllers:FindFirstChild("PlayerDataV2Controller"))
 local RARITY_LV = { Common = 1, Uncommon = 2, Rare = 3, Epic = 4, Legendary = 5, Mythical = 6, Divine = 7 }
 local RAINBOW_IDS = { abyssal_toxic_eel = true, flame_dragon_fish = true, molten_boarfish = true }
 local invCache = nil
-task.spawn(function()
-	while MY_GEN == env.__FISH_GEN and not Obsidian.Unloaded do
+local function refreshInv()
 		local ok, m = pcall(function()
 			local inv = PDCMod:Fetch().Inventory.Fishes
 			local t = {}
@@ -2388,6 +2401,11 @@ task.spawn(function()
 			return t
 		end)
 		if ok and type(m) == "table" then invCache = m end
+		return invCache
+end
+task.spawn(function()
+	while MY_GEN == env.__FISH_GEN and not Obsidian.Unloaded do
+		refreshInv()
 		task.wait(0.5)
 	end
 	invCache = nil
@@ -2436,7 +2454,7 @@ local CFG = {
 	autoRepeatQuest = false,
 	autoQTE = false,
 	questDifficulty = "Easy",
-	autoLock = { enabled = false, rarity = { [5] = 5, [6] = 2, [7] = 10 }, rainbow = false, lockQuest = false },
+	autoLock = { enabled = false, minRarity = 5, rainbow = false, lockQuest = false },
 }
 local SPEED = {
 	safe = { collectDelay = 0.35, tick = 0.1, loopGap = 0.25, pollGap = 0.2, tapHold = 0.07, tapGap = 0.14,
@@ -2934,40 +2952,54 @@ local function lockQuestFish()
 		local done, best = false, nil
 		for _, f in ipairs(fish) do
 			if f.id == r.id and f.w >= r.minWeight then
-				if LOCKED[f.uid] then done = true break end
+				local rec = invCache and invCache[tostring(f.uid)]
+				if LOCKED[tostring(f.uid)] or (rec and rec.locked) then done = true break end
 				if not best or f.w < best.w then best = f end
 			end
 		end
-		if not done and best and lockFishByUid(best.uid) then
-			LOCKED[best.uid] = true
-			locked = locked + 1
+		if not done and best then
+			local key = tostring(best.uid)
+			LOCKED[key] = true -- 先占位：避免并发时同一条被切换两次而解锁
+			if lockFishByUid(best.uid) then locked = locked + 1 else LOCKED[key] = nil end
 		end
 	end
 	return locked, reqs
 end
+local function lockOnce(uid)
+	if LOCKED[uid] then return false end
+	LOCKED[uid] = true -- 先占位：避免并发时同一条被切换两次而解锁
+	if lockFishByUid(uid) then return true end
+	LOCKED[uid] = nil
+	return false
+end
 local function lockAllFish()
-	local inv = invCache
+	local inv = refreshInv()
 	if not inv then return 0 end
 	local n = 0
 	for uid, f in pairs(inv) do
-		if not f.locked and lockFishByUid(uid) then n = n + 1 end
+		if not f.locked and lockFishByUid(uid) then
+			LOCKED[uid] = true
+			n = n + 1
+		end
 	end
 	return n
 end
-local function autoLockNewFish()
+local function runAutoLock()
 	local L = CFG.autoLock
 	if L.lockQuest then
 		local nq = lockQuestFish()
 		if nq > 0 then notify("已锁定 " .. nq .. " 条任务要求的鱼", 3) end
 	end
-	local inv = invCache
+	if not (L.enabled or L.rainbow) then return end
+	local inv = refreshInv() -- 读最新背包，刚钓到的鱼也能锁上
 	if not inv then return end
+	for u in pairs(LOCKED) do if not inv[u] then LOCKED[u] = nil end end
 	local n = 0
 	if L.rainbow then
 		local has, best = {}, {}
 		for uid, f in pairs(inv) do
 			if RAINBOW_IDS[f.id] then
-				if f.locked then
+				if f.locked or LOCKED[uid] then
 					has[f.id] = true
 				elseif not best[f.id] or f.w < best[f.id].w then
 					best[f.id] = { uid = uid, w = f.w }
@@ -2975,40 +3007,41 @@ local function autoLockNewFish()
 			end
 		end
 		for id in pairs(RAINBOW_IDS) do
-			if not has[id] and best[id] and lockFishByUid(best[id].uid) then n = n + 1 end
+			if not has[id] and best[id] and lockOnce(best[id].uid) then n = n + 1 end
 		end
 	end
 	if L.enabled then
-		for u in pairs(LOCKED) do if not inv[u] then LOCKED[u] = nil end end
-		local have, cand = {}, {}
 		for uid, f in pairs(inv) do
 			local c = FishCat[f.id]
 			local lv = c and RARITY_LV[c.rarity] or 0
-			if lv > 0 then
-				if f.locked or LOCKED[uid] then
-					have[lv] = (have[lv] or 0) + 1
-				else
-					cand[lv] = cand[lv] or {}
-					cand[lv][#cand[lv] + 1] = { uid = uid, w = f.w }
-				end
-			end
-		end
-		for lv = 1, 7 do
-			local need = (L.rarity[lv] or 0) - (have[lv] or 0)
-			if need > 0 and cand[lv] then
-				table.sort(cand[lv], function(a, b) return a.w > b.w end)
-				for i = 1, math.min(need, #cand[lv]) do
-					local x = cand[lv][i]
-					if lockFishByUid(x.uid) then
-						LOCKED[x.uid] = true
-						n = n + 1
-					end
-				end
+			if f.locked then
+				LOCKED[uid] = true -- 记住已锁的鱼：你手动解锁后不会又被锁回去
+			elseif lv >= L.minRarity and lockOnce(uid) then
+				n = n + 1
 			end
 		end
 	end
 	if n > 0 then notify("已自动锁定 " .. n .. " 条", 3) end
 end
+local lockBusy, lockAgain = false, false
+local function autoLockNewFish()
+	if lockBusy then lockAgain = true return end
+	lockBusy = true
+	repeat
+		lockAgain = false
+		local ok, err = pcall(runAutoLock)
+		if not ok then warn("[钓鱼大师] 自动锁鱼异常:", err) end
+	until not lockAgain
+	lockBusy = false
+end
+-- 兜底巡检：手动钓到、或上次漏掉的鱼
+task.spawn(function()
+	while alive() do
+		task.wait(2)
+		local L = CFG.autoLock
+		if L.enabled or L.rainbow or L.lockQuest then autoLockNewFish() end
+	end
+end)
 -- ===================== 5. 自动重复任务系统 =====================
 local quest = { listening = false, workerAlive = false, conns = {}, token = 0, busy = false, lastComplete = 0, seen = setmetatable({}, { __mode = "k" }) }
 local function hasActiveQuest()
@@ -4585,12 +4618,16 @@ local function sellAllFish(immediate)
 			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
 		end
 		task.wait(0.3)
+		autoLockNewFish() -- Sell All 会卖掉所有未锁的鱼，卖之前先锁一遍
+		local lockWait = os.clock()
+		while lockBusy and os.clock() - lockWait < 8 do task.wait(0.1) end
 		pcall(function() firesignal(pp.Triggered,pp) end)
 		for _ = 1, 9 do
 			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
 			task.wait(0.3)
 		end
-		local f=me.PlayerGui.Dialogue and me.PlayerGui.Dialogue:FindFirstChild("Frame")
+		local dlg=me.PlayerGui:FindFirstChild("Dialogue")
+		local f=dlg and dlg:FindFirstChild("Frame")
 		local function clickOpt(name)
 			local a=f and f:FindFirstChild("Actions"); if not a then return false end
 			for _,c in ipairs(a:GetDescendants()) do if c:IsA("TextButton") then local t=c:FindFirstChild("Title"); if t then local ok,x=pcall(function() return t.Text end); if ok and x and x:lower():find(name:lower()) then pcall(function() firesignal(c.Activated) end); return true end end end end
@@ -4601,7 +4638,8 @@ local function sellAllFish(immediate)
 			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
 			task.wait(0.3)
 		end
-		if clickOpt("Confirm") then notify("已确认出售") else notify("未找到确认选项") end
+		local sold = clickOpt("Confirm")
+		notify(sold and "已确认出售" or "未找到确认选项")
 		task.wait(2)
 		for k=1,3 do
 			if clickOpt("Goodbye") then break end
@@ -4610,7 +4648,7 @@ local function sellAllFish(immediate)
 		task.wait(0.5)
 		closeDialogue()
 		returnToOrigin()
-		notify("卖鱼完成，已回到原位置")
+		notify(sold and "卖鱼完成，已回到原位置" or "这次没卖出去，已回到原位置")
 	end
 	task.spawn(function()
 		local ok, err = pcall(sellFlow)
@@ -4754,23 +4792,32 @@ local sellStatusLbl = addWrapLabel(gSellStat, "0 条")
 gLock:AddToggle("AutoLockFish", {
 	Text = "自动锁定高品质鱼",
 	Default = false,
-	Tooltip = "按图鉴真实稀有度锁定；下方按条数设置每个稀有度保留数量",
+	Tooltip = "按图鉴真实稀有度，锁定所选稀有度及以上的全部鱼",
 	Callback = function(v)
 		CFG.autoLock.enabled = (v == true)
 		if v then autoLockNewFish() end
 	end,
 })
-for lv, name in ipairs({ "普通", "优秀", "稀有", "史诗", "传说", "神话", "神圣" }) do
-	gLock:AddSlider("AutoLockC" .. lv, {
-		Text = "锁定 " .. name .. " 条数",
-		Default = CFG.autoLock.rarity[lv] or 0,
-		Min = 0, Max = 100, Rounding = 0, Compact = false,
-		Callback = function(v)
-			CFG.autoLock.rarity[lv] = math.clamp(math.floor(tonumber(v) or 0), 0, 100)
-			if CFG.autoLock.enabled then autoLockNewFish() end
-		end,
-	})
-end
+local RARITY_NAMES = { "普通", "优秀", "稀有", "史诗", "传说", "神话", "神圣" }
+local rarityEdit = 0
+gLock:AddSlider("AutoLockRarity", {
+	Text = "锁定稀有度",
+	Default = CFG.autoLock.minRarity,
+	Min = 1, Max = 7, Rounding = 0, Compact = false,
+	FormatDisplayValue = function(_, v)
+		local name = RARITY_NAMES[math.floor(v + 0.5)] or "?"
+		return v >= 7 and ("仅" .. name) or (name .. "及以上")
+	end,
+	Callback = function(v)
+		CFG.autoLock.minRarity = math.clamp(math.floor((tonumber(v) or 5) + 0.5), 1, 7)
+		-- 停手后再锁：避免拖动途中经过低档位时把杂鱼全锁了
+		rarityEdit = rarityEdit + 1
+		local mine = rarityEdit
+		task.delay(1, function()
+			if mine == rarityEdit and CFG.autoLock.enabled and alive() then autoLockNewFish() end
+		end)
+	end,
+})
 gLock:AddToggle("AutoLockRainbow", {
 	Text = "自动锁定彩虹饵料鱼",
 	Default = false,
@@ -4917,8 +4964,16 @@ task.spawn(function()
 			end
 			setLbl(statusLbl, txt)
 		end
-		if not state.selling and not state.busyJob and not quest.busy and invCount > 0 and os.clock() >= sellRetryAt then
-			local due = (sellCfg.enabled and invCount >= sellCfg.threshold)
+		-- 锁定的鱼卖不掉，达标只看可卖数量，否则锁多了会反复空跑鱼贩
+		local sellable = invCount
+		if invCache then
+			sellable = 0
+			for _, fish in pairs(invCache) do
+				if not fish.locked then sellable = sellable + 1 end
+			end
+		end
+		if not state.selling and not state.busyJob and not quest.busy and sellable > 0 and os.clock() >= sellRetryAt then
+			local due = (sellCfg.enabled and sellable >= sellCfg.threshold)
 				or (sellCfg.timerEnabled and os.time() >= sellCfg.nextAt)
 			if due then
 				sellCfg.nextAt = os.time() + sellCfg.intervalMin * 60
@@ -4949,8 +5004,8 @@ task.spawn(function()
 			end
 		end
 		if sellStatusLbl then
-			local txt = string.format("当前库存：%d 条\n库存达标：%s（≥ %d）\n定时卖出：%s",
-				invCount, sellCfg.enabled and "开" or "关", sellCfg.threshold,
+			local txt = string.format("当前库存：%d 条（可卖 %d）\n可卖达标：%s（≥ %d）\n定时卖出：%s",
+				invCount, sellable, sellCfg.enabled and "开" or "关", sellCfg.threshold,
 				sellCfg.timerEnabled and "开" or "关")
 			if sellCfg.timerEnabled then
 				local left = math.max(0, sellCfg.nextAt - os.time())
