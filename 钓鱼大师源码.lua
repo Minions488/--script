@@ -2406,7 +2406,7 @@ end
 task.spawn(function()
 	while MY_GEN == env.__FISH_GEN and not Obsidian.Unloaded do
 		refreshInv()
-		task.wait(0.5)
+		task.wait(0.2)
 	end
 	invCache = nil
 end)
@@ -2453,6 +2453,7 @@ local CFG = {
 	reelBurstInterval = 0.04,
 	autoRepeatQuest = false,
 	autoQTE = false,
+	firstPull10x = true,
 	questDifficulty = "Easy",
 	autoLock = { enabled = false, minRarity = 5, rainbow = false, lockQuest = false },
 }
@@ -2608,6 +2609,77 @@ end
 local function getState()
 	return fcall(getFC(), "GetState") or "?"
 end
+local fpBar = { start = nil, limit = 2 }
+do
+	local ok, pk = pcall(function() return require(RS.Data.Packets.FishingPackets) end)
+	if ok and pk then
+		pk.FishFirstPullStart.OnClientEvent:Connect(function(_, _, _, tl, st)
+			fpBar.start = tonumber(st)
+			fpBar.limit = tonumber(tl) or 2
+		end)
+	end
+end
+local function barPos(t)
+	local v = (t * 2.4) % 2
+	return v <= 1 and v or 2 - v
+end
+local function fireFirstPull()
+	local fp = getFP()
+	if not fp then return end
+	pcall(function() fp:Fire(true) end)
+	task.wait(0.006)
+	pcall(function() fp:Fire(false) end)
+end
+task.spawn(function()
+	local busy = false
+	while alive() do
+		local st = getState()
+		if st ~= "FirstPull" then
+			busy = false
+		elseif CFG.firstPull10x and not busy then
+			busy = true
+			local start = fpBar.start
+			if start then
+				local okP, ping = pcall(function() return me:GetNetworkPing() end)
+				local lag = math.clamp((okP and tonumber(ping) or 0.09) * 0.34, 0.008, 0.12)
+				local peak, period = 1 / 2.4, 2 / 2.4
+				local el = workspace:GetServerTimeNow() - start
+				local fireAt
+				if barPos(el + lag) >= 0.90 then
+					fireAt = el
+				else
+					local k = math.max(0, math.ceil((el + lag - peak) / period))
+					fireAt = peak + k * period - lag
+					if fireAt > fpBar.limit - lag - 0.05 then fireAt = el end
+				end
+				local deadline = start + fireAt
+				while alive() and getState() == "FirstPull" do
+					local remain = deadline - workspace:GetServerTimeNow()
+					if remain <= 0 then break end
+					if remain > 0.045 then
+						task.wait(0.004)
+					else
+						while workspace:GetServerTimeNow() < deadline do end
+						break
+					end
+				end
+				if alive() and getState() == "FirstPull" then fireFirstPull() end
+			else
+				local fc = getFC()
+				local prev = fcall(fc, "GetPullBarValue") or 0
+				local t0 = os.clock()
+				while alive() and getState() == "FirstPull" and os.clock() - t0 < 1.9 do
+					local v = fcall(fc, "GetPullBarValue") or 0
+					if v > prev and v >= 0.87 then break end
+					prev = v
+					task.wait(0.004)
+				end
+				if alive() and getState() == "FirstPull" then fireFirstPull() end
+			end
+		end
+		task.wait(0.005)
+	end
+end)
 local skillWorker = { token = 0, running = false }
 startSkillWorker = function()
 	if skillWorker.running then return end
@@ -2904,12 +2976,12 @@ local function lockFishByUid(uid)
 	if not uid then return false end
 	local m = getSellMod()
 	if not m then return false end
-	local ok, _, newLocked = pcall(function() return m.ToggleLock(m, tostring(uid)) end)
-	if not ok then return false end
-	if newLocked == false then
-		pcall(function() return m.ToggleLock(m, tostring(uid)) end)
+	for _ = 1, 2 do
+		local ok, st, lockedNow = pcall(function() return m.ToggleLock(m, tostring(uid)) end)
+		if not ok or st ~= 0 then return false end
+		if lockedNow == true then return true end
 	end
-	return true
+	return false
 end
 local LOCKED = {}
 local function parseQuestRequiredFish()
@@ -2953,21 +3025,23 @@ local function lockQuestFish()
 		for _, f in ipairs(fish) do
 			if f.id == r.id and f.w >= r.minWeight then
 				local rec = invCache and invCache[tostring(f.uid)]
-				if LOCKED[tostring(f.uid)] or (rec and rec.locked) then done = true break end
+				local lt = LOCKED[tostring(f.uid)]
+				if (lt and os.clock() - lt < 1.5) or (rec and rec.locked) then done = true break end
 				if not best or f.w < best.w then best = f end
 			end
 		end
 		if not done and best then
 			local key = tostring(best.uid)
-			LOCKED[key] = true -- 先占位：避免并发时同一条被切换两次而解锁
+			LOCKED[key] = os.clock()
 			if lockFishByUid(best.uid) then locked = locked + 1 else LOCKED[key] = nil end
 		end
 	end
 	return locked, reqs
 end
 local function lockOnce(uid)
-	if LOCKED[uid] then return false end
-	LOCKED[uid] = true -- 先占位：避免并发时同一条被切换两次而解锁
+	local lt = LOCKED[uid]
+	if lt and os.clock() - lt < 1.5 then return false end
+	LOCKED[uid] = os.clock()
 	if lockFishByUid(uid) then return true end
 	LOCKED[uid] = nil
 	return false
@@ -2978,7 +3052,7 @@ local function lockAllFish()
 	local n = 0
 	for uid, f in pairs(inv) do
 		if not f.locked and lockFishByUid(uid) then
-			LOCKED[uid] = true
+			LOCKED[uid] = os.clock()
 			n = n + 1
 		end
 	end
@@ -2993,30 +3067,21 @@ local function runAutoLock()
 	if not (L.enabled or L.rainbow) then return end
 	local inv = refreshInv() -- 读最新背包，刚钓到的鱼也能锁上
 	if not inv then return end
-	for u in pairs(LOCKED) do if not inv[u] then LOCKED[u] = nil end end
+	local now = os.clock()
+	for u, t in pairs(LOCKED) do if not inv[u] or now - t > 2 then LOCKED[u] = nil end end
 	local n = 0
 	if L.rainbow then
-		local has, best = {}, {}
 		for uid, f in pairs(inv) do
-			if RAINBOW_IDS[f.id] then
-				if f.locked or LOCKED[uid] then
-					has[f.id] = true
-				elseif not best[f.id] or f.w < best[f.id].w then
-					best[f.id] = { uid = uid, w = f.w }
-				end
+			if RAINBOW_IDS[f.id] and not f.locked and lockOnce(uid) then
+				n = n + 1
 			end
-		end
-		for id in pairs(RAINBOW_IDS) do
-			if not has[id] and best[id] and lockOnce(best[id].uid) then n = n + 1 end
 		end
 	end
 	if L.enabled then
 		for uid, f in pairs(inv) do
 			local c = FishCat[f.id]
 			local lv = c and RARITY_LV[c.rarity] or 0
-			if f.locked then
-				LOCKED[uid] = true -- 记住已锁的鱼：你手动解锁后不会又被锁回去
-			elseif lv >= L.minRarity and lockOnce(uid) then
+			if not f.locked and lv >= L.minRarity and lockOnce(uid) then
 				n = n + 1
 			end
 		end
@@ -3037,7 +3102,7 @@ end
 -- 兜底巡检：手动钓到、或上次漏掉的鱼
 task.spawn(function()
 	while alive() do
-		task.wait(2)
+		task.wait(0.2)
 		local L = CFG.autoLock
 		if L.enabled or L.rainbow or L.lockQuest then autoLockNewFish() end
 	end
@@ -3787,25 +3852,29 @@ local function autoLoop(myRun)
 				while running() and os.clock() - tr < CFG.reelTimeout do
 					local st = getState()
 					if st ~= "Reeling" and st ~= "FirstPull" then break end
-					local now = os.clock()
-					if now >= nextBurst then
-						burstUntil = now + CFG.reelBurstDuration
-						nextBurst = now + CFG.reelBurstEvery
-					end
-					local rate = (now < burstUntil) and CFG.reelBurstInterval or CFG.reelIdleInterval
-					if CFG.reelMode == "fp" then
-						if fpReel then pcall(function() fpReel:Fire(true) end) end
-						task.wait(rate * 0.5)
-						if fpReel then pcall(function() fpReel:Fire(false) end) end
-						task.wait(rate * 0.5)
+					if st == "FirstPull" and CFG.firstPull10x then
+						task.wait(0.01)
 					else
-						if (not rbtn) or (not rbtn.Parent) then rbtn = getReelButton() end
-						if rbtn and type(firesignal) == "function" then
-							pcall(function() firesignal(rbtn.Activated) end)
+						local now = os.clock()
+						if now >= nextBurst then
+							burstUntil = now + CFG.reelBurstDuration
+							nextBurst = now + CFG.reelBurstEvery
 						end
-						task.wait(rate)
+						local rate = (now < burstUntil) and CFG.reelBurstInterval or CFG.reelIdleInterval
+						if CFG.reelMode == "fp" then
+							if fpReel then pcall(function() fpReel:Fire(true) end) end
+							task.wait(rate * 0.5)
+							if fpReel then pcall(function() fpReel:Fire(false) end) end
+							task.wait(rate * 0.5)
+						else
+							if (not rbtn) or (not rbtn.Parent) then rbtn = getReelButton() end
+							if rbtn and type(firesignal) == "function" then
+								pcall(function() firesignal(rbtn.Activated) end)
+							end
+							task.wait(rate)
+						end
+						state.reelCount = state.reelCount + 1
 					end
-					state.reelCount = state.reelCount + 1
 				end
 				if not running() then break end
 				if os.clock() - tr >= CFG.reelTimeout then pcall(giveUpFishing) end
@@ -4720,6 +4789,12 @@ gFish:AddToggle("FastFishing", {
 	Tooltip = "压缩收鱼页点击与抛竿间隔",
 	Callback = function(v) applySpeed(v == true) end,
 })
+gFish:AddToggle("FirstPull10x", {
+	Text = "自动 10X 伤害",
+	Default = CFG.firstPull10x,
+	Tooltip = "首拉甜点自动打 x10",
+	Callback = function(v) CFG.firstPull10x = (v == true) end,
+})
 gFish:AddToggle("AutoQTE", {
 	Text = "自动小游戏",
 	Default = CFG.autoQTE,
@@ -4813,7 +4888,7 @@ gLock:AddSlider("AutoLockRarity", {
 		-- 停手后再锁：避免拖动途中经过低档位时把杂鱼全锁了
 		rarityEdit = rarityEdit + 1
 		local mine = rarityEdit
-		task.delay(1, function()
+		task.delay(0.35, function()
 			if mine == rarityEdit and CFG.autoLock.enabled and alive() then autoLockNewFish() end
 		end)
 	end,
