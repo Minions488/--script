@@ -2000,7 +2000,8 @@ local function __ZH_CREATE_LIB()
                 bars[i] = slot
             end
 
-            -- Bottom axis labels (0s / 30s / 60s)
+            -- Bottom axis labels
+            local unit = (title == "ms") and "ms" or ""
             local axis = new("Frame", {
                 AnchorPoint = Vector2.new(0, 1),
                 Position = UDim2.new(0, 0, 1, 2),
@@ -2009,19 +2010,19 @@ local function __ZH_CREATE_LIB()
                 ZIndex = 15,
             }, card)
             new("TextLabel", {
-                Size = UDim2.fromOffset(30, 14), BackgroundTransparency = 1,
-                Font = T.FontMain, Text = "0s", TextSize = 9, TextColor3 = T.TextDim,
+                Size = UDim2.fromOffset(44, 14), BackgroundTransparency = 1,
+                Font = T.FontMain, Text = "0" .. unit, TextSize = 9, TextColor3 = T.TextDim,
                 TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 16,
             }, axis)
             new("TextLabel", {
                 AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 0),
-                Size = UDim2.fromOffset(34, 14), BackgroundTransparency = 1,
-                Font = T.FontMain, Text = "30s", TextSize = 9, TextColor3 = T.TextDim, ZIndex = 16,
+                Size = UDim2.fromOffset(44, 14), BackgroundTransparency = 1,
+                Font = T.FontMain, Text = tostring(math.floor(maxVal / 2 + 0.5)) .. unit, TextSize = 9, TextColor3 = T.TextDim, ZIndex = 16,
             }, axis)
             new("TextLabel", {
                 AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
-                Size = UDim2.fromOffset(30, 14), BackgroundTransparency = 1,
-                Font = T.FontMain, Text = "60s", TextSize = 9, TextColor3 = T.TextDim,
+                Size = UDim2.fromOffset(44, 14), BackgroundTransparency = 1,
+                Font = T.FontMain, Text = tostring(maxVal) .. unit, TextSize = 9, TextColor3 = T.TextDim,
                 TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 16,
             }, axis)
 
@@ -2037,7 +2038,7 @@ local function __ZH_CREATE_LIB()
         end
 
         local pushFPS = makeBarCard(gridColL, "FPS", 1, 144)
-        local pushPing = makeBarCard(gridColR, "ms", 1, 250)
+        local pushPing = makeBarCard(gridColR, "ms", 1, 500)
 
         -- Player info card (bottom-left)
         local profileCard = makeDashCard(gridColL, 114, 2)
@@ -2442,7 +2443,7 @@ local CFG = {
 	pollGap = 0.2,
 	tapHold = 0.07,
 	tapGap = 0.14,
-	fast = true,
+	fast = false,
 	useSkill = false,
 	skillInterval = 0.35,
 	skillSlots = { true, true, true, true },
@@ -2453,7 +2454,7 @@ local CFG = {
 	reelBurstInterval = 0.04,
 	autoRepeatQuest = false,
 	autoQTE = false,
-	firstPull10x = true,
+	firstPull10x = false,
 	questDifficulty = "Easy",
 	autoLock = { enabled = false, minRarity = 5, rainbow = false, lockQuest = false },
 }
@@ -2640,8 +2641,7 @@ task.spawn(function()
 			busy = true
 			local start = fpBar.start
 			if start then
-				local okP, ping = pcall(function() return me:GetNetworkPing() end)
-				local lag = math.clamp((okP and tonumber(ping) or 0.09) * 0.34, 0.008, 0.12)
+				local lag = 0.03
 				local peak, period = 1 / 2.4, 2 / 2.4
 				local el = workspace:GetServerTimeNow() - start
 				local fireAt
@@ -2653,11 +2653,15 @@ task.spawn(function()
 					if fireAt > fpBar.limit - lag - 0.05 then fireAt = el end
 				end
 				local deadline = start + fireAt
+				local waitStep = 0.05
 				while alive() and getState() == "FirstPull" do
 					local remain = deadline - workspace:GetServerTimeNow()
 					if remain <= 0 then break end
-					if remain > 0.045 then
+					if remain > waitStep then
+						local t0 = os.clock()
 						task.wait(0.004)
+						local dt = os.clock() - t0
+						if dt > 0.02 then waitStep = math.clamp(dt * 1.6, 0.03, 0.09) end
 					else
 						while workspace:GetServerTimeNow() < deadline do end
 						break
@@ -2670,7 +2674,7 @@ task.spawn(function()
 				local t0 = os.clock()
 				while alive() and getState() == "FirstPull" and os.clock() - t0 < 1.9 do
 					local v = fcall(fc, "GetPullBarValue") or 0
-					if v > prev and v >= 0.87 then break end
+					if v > prev and v >= 0.92 then break end
 					prev = v
 					task.wait(0.004)
 				end
@@ -3280,7 +3284,7 @@ local function clearLootBlocking(timeout)
 end
 -- ===================== 平滑平移（锚定 + 高空巡航 + 落点贴地） =====================
 local AVOID = {
-	enabled = true,
+	enabled = false,
 	speed = 70,
 	sampleStep = 8,
 	clearance = 3,
@@ -4985,7 +4989,7 @@ gPerf:AddToggle("AntiAfk", {
 })
 gPerf:AddToggle("AvoidObstacle", {
 	Text = "穿墙平移",
-	Default = true,
+	Default = false,
 	Tooltip = "靠近NPC时升空绕过障碍；关闭则直线平移",
 	Callback = function(v) AVOID.enabled = (v == true) end,
 })
