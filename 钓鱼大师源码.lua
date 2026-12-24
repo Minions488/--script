@@ -2371,6 +2371,43 @@ Obsidian.ForceCheckbox = false
 local function alive()
 	return MY_GEN == env.__FISH_GEN and env.__FISH_OBSIDIAN == Obsidian and not Obsidian.Unloaded
 end
+
+local FishCat = require(RS.Data.Catalog.Fish)
+local PDCMod = require(RS.Controllers:FindFirstChild("PlayerDataV2Controller"))
+local RARITY_LV = { Common = 1, Uncommon = 2, Rare = 3, Epic = 4, Legendary = 5, Mythical = 6, Divine = 7 }
+local RAINBOW_IDS = { abyssal_toxic_eel = true, flame_dragon_fish = true, molten_boarfish = true }
+local invCache = nil
+task.spawn(function()
+	while MY_GEN == env.__FISH_GEN and not Obsidian.Unloaded do
+		local ok, m = pcall(function()
+			local inv = PDCMod:Fetch().Inventory.Fishes
+			local t = {}
+			for k, f in pairs(inv) do
+				t[tostring(f.uid or k)] = { id = tostring(f.fishId or ""), w = tonumber(f.weight) or 0, locked = f.locked == true }
+			end
+			return t
+		end)
+		if ok and type(m) == "table" then invCache = m end
+		task.wait(0.5)
+	end
+	invCache = nil
+end)
+local ghostOn = false
+local function applyGhost()
+	local ch = me.Character
+	if not ch then return end
+	for _, d in ipairs(ch:GetDescendants()) do
+		if d:IsA("BasePart") then
+			pcall(function() d.LocalTransparencyModifier = ghostOn and 1 or 0 end)
+		elseif d:IsA("BillboardGui") then
+			pcall(function() d.Enabled = not ghostOn end)
+		end
+	end
+end
+local function setGhost(v)
+	ghostOn = (v == true)
+	applyGhost()
+end
 local function notify(msg, dur)
 	pcall(function() Obsidian:Notify(tostring(msg), dur or 2.5) end)
 end
@@ -2399,7 +2436,7 @@ local CFG = {
 	autoRepeatQuest = false,
 	autoQTE = false,
 	questDifficulty = "Easy",
-	autoLock = { enabled = false, tier = 1, customWeight = 1000, lockQuest = false },
+	autoLock = { enabled = false, rarity = { [5] = true, [6] = true, [7] = true }, rainbow = false, lockQuest = false },
 }
 local SPEED = {
 	safe = { collectDelay = 0.35, tick = 0.1, loopGap = 0.25, pollGap = 0.2, tapHold = 0.07, tapGap = 0.14,
@@ -2837,7 +2874,7 @@ local function fishCount(force)
 	fcCache.n, fcCache.t = n, now
 	return n
 end
--- ===================== 自动锁鱼（品质锁定） =====================
+-- ===================== 自动锁鱼（真实稀有度） =====================
 local _sellMod
 local function getSellMod()
 	if not _sellMod then
@@ -2857,26 +2894,6 @@ local function lockFishByUid(uid)
 	return true
 end
 local LOCKED = {}
-local TIER_WEIGHT = { 150, 600, 1500 }
-local function shouldLockFish(weight)
-	local L = CFG.autoLock
-	if not L.enabled then return false end
-	local th = (L.tier == 4) and L.customWeight or TIER_WEIGHT[L.tier]
-	return th ~= nil and (tonumber(weight) or 0) >= th
-end
-local function lockFish(all)
-	local bp = me:FindFirstChild("Backpack")
-	if not bp then return 0 end
-	local n = 0
-	for _, t in ipairs(bp:GetChildren()) do
-		local uid = t:GetAttribute("uid")
-		if uid and (all or not LOCKED[uid]) and (all or shouldLockFish(t:GetAttribute("weight"))) and lockFishByUid(uid) then
-			LOCKED[uid] = true
-			n = n + 1
-		end
-	end
-	return n
-end
 local function parseQuestRequiredFish()
 	local reqs, seen = {}, {}
 	local qg = me.PlayerGui and me.PlayerGui:FindFirstChild("Quests")
@@ -2928,13 +2945,47 @@ local function lockQuestFish()
 	end
 	return locked, reqs
 end
+local function lockAllFish()
+	local inv = invCache
+	if not inv then return 0 end
+	local n = 0
+	for uid, f in pairs(inv) do
+		if not f.locked and lockFishByUid(uid) then n = n + 1 end
+	end
+	return n
+end
 local function autoLockNewFish()
-	if CFG.autoLock.lockQuest then
+	local L = CFG.autoLock
+	if L.lockQuest then
 		local nq = lockQuestFish()
 		if nq > 0 then notify("已锁定 " .. nq .. " 条任务要求的鱼", 3) end
 	end
-	if not CFG.autoLock.enabled then return end
-	local n = lockFish(false)
+	local inv = invCache
+	if not inv then return end
+	local n = 0
+	if L.rainbow then
+		local has, best = {}, {}
+		for uid, f in pairs(inv) do
+			if RAINBOW_IDS[f.id] then
+				if f.locked then
+					has[f.id] = true
+				elseif not best[f.id] or f.w < best[f.id].w then
+					best[f.id] = { uid = uid, w = f.w }
+				end
+			end
+		end
+		for id in pairs(RAINBOW_IDS) do
+			if not has[id] and best[id] and lockFishByUid(best[id].uid) then n = n + 1 end
+		end
+	end
+	if L.enabled then
+		for uid, f in pairs(inv) do
+			local c = FishCat[f.id]
+			if not f.locked and c and L.rarity[RARITY_LV[c.rarity] or 0] then
+				if lockFishByUid(uid) then n = n + 1 end
+			end
+		end
+	end
 	if n > 0 then notify("已自动锁定 " .. n .. " 条", 3) end
 end
 -- ===================== 5. 自动重复任务系统 =====================
@@ -4570,6 +4621,7 @@ local function cleanupAll()
 	FPS.off()
 	AVOID.release()
 	WU_BAR.destroy()
+	setGhost(false)
 end
 local function fullCleanup()
 	cleanupAll()
@@ -4681,29 +4733,33 @@ local sellStatusLbl = addWrapLabel(gSellStat, "0 条")
 gLock:AddToggle("AutoLockFish", {
 	Text = "自动锁定高品质鱼",
 	Default = false,
-	Tooltip = "按重量近似品质；锁定的鱼不会被卖出",
+	Tooltip = "按图鉴真实稀有度锁定；在下方勾选要锁的稀有度",
 	Callback = function(v)
 		CFG.autoLock.enabled = (v == true)
 		if v then autoLockNewFish() end
 	end,
 })
-gLock:AddSlider("AutoLockTier", {
-	Text = "档位",
-	Default = CFG.autoLock.tier,
-	Min = 1, Max = 4, Rounding = 0, Compact = false,
-	FormatDisplayValue = function(_, v)
-		return ({ "稀有 ≥150kg", "史诗 ≥600kg", "传说 ≥1500kg", "自定义" })[math.floor(tonumber(v) or 1)] or tostring(v)
+for lv, name in ipairs({ "普通", "优秀", "稀有", "史诗", "传说", "神话", "神圣" }) do
+	gLock:AddToggle("AutoLockR" .. lv, {
+		Text = "锁定 " .. name,
+		Default = CFG.autoLock.rarity[lv] == true,
+		Callback = function(v)
+			CFG.autoLock.rarity[lv] = (v == true)
+			if CFG.autoLock.enabled and v then autoLockNewFish() end
+		end,
+	})
+end
+gLock:AddToggle("AutoLockRainbow", {
+	Text = "自动锁定彩虹饵料鱼",
+	Default = false,
+	Tooltip = "Abyssal Toxic Eel / Flame Dragon Fish / Molten Boarfish 各留 1 条",
+	Callback = function(v)
+		CFG.autoLock.rainbow = (v == true)
+		if v then autoLockNewFish() end
 	end,
-	Callback = function(v) CFG.autoLock.tier = math.clamp(math.floor(tonumber(v) or 1), 1, 4) end,
-})
-gLock:AddSlider("AutoLockCustomWeight", {
-	Text = "自定义重量（kg）",
-	Default = CFG.autoLock.customWeight,
-	Min = 1, Max = 10000, Rounding = 0, Compact = false,
-	Callback = function(v) CFG.autoLock.customWeight = tonumber(v) or 1000 end,
 })
 gLock:AddButton({ Text = "锁定背包全部鱼", Func = function()
-	notify("已锁定 " .. lockFish(true) .. " 条", 3)
+	notify("已锁定 " .. lockAllFish() .. " 条", 3)
 end })
 gLock:AddToggle("AutoLockQuestFish", {
 	Text = "自动锁任务要求的鱼",
@@ -4789,6 +4845,14 @@ gPerf:AddToggle("AvoidObstacle", {
 	Tooltip = "靠近NPC时升空绕过障碍；关闭则直线平移",
 	Callback = function(v) AVOID.enabled = (v == true) end,
 })
+gPerf:AddToggle("LocalGhost", {
+	Text = "本地隐身",
+	Default = false,
+	Tooltip = "只在自己屏幕上隐藏角色，不影响别人",
+	Callback = function(v)
+		setGhost(v == true)
+	end,
+})
 gMaint:AddButton({
 	Text = "解锁视角 / 清除卡死",
 	Tooltip = "释放残留触摸、关对话框、恢复相机",
@@ -4810,6 +4874,7 @@ local sellRetryAt, dlgSince, camBadSince = 0, nil, nil
 local superAt, superFails, zombieSince = 0, 0, nil
 task.spawn(function()
 	while alive() do
+		if ghostOn then pcall(applyGhost) end
 		local okTick, errTick = pcall(function()
 		qTick = qTick + 1
 		local invCount = fishCount()
@@ -4937,6 +5002,10 @@ env.__FISH_MASTER = {
 	enterCar = enterCar,
 	exitCar = exitCar,
 	cleanup = fullCleanup,
+	autoLockFish = autoLockNewFish,
+	lockAllFish = lockAllFish,
+	applyGhost = applyGhost,
+	setGhost = setGhost,
 	getState = getState,
 	pressSkill = pressSkill,
 	getSkillSlot = getSkillSlot,
