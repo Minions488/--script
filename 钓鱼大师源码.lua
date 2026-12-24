@@ -2436,7 +2436,7 @@ local CFG = {
 	autoRepeatQuest = false,
 	autoQTE = false,
 	questDifficulty = "Easy",
-	autoLock = { enabled = false, rarity = { [5] = true, [6] = true, [7] = true }, rainbow = false, lockQuest = false },
+	autoLock = { enabled = false, rarity = { [5] = 5, [6] = 2, [7] = 10 }, rainbow = false, lockQuest = false },
 }
 local SPEED = {
 	safe = { collectDelay = 0.35, tick = 0.1, loopGap = 0.25, pollGap = 0.2, tapHold = 0.07, tapGap = 0.14,
@@ -2979,10 +2979,31 @@ local function autoLockNewFish()
 		end
 	end
 	if L.enabled then
+		for u in pairs(LOCKED) do if not inv[u] then LOCKED[u] = nil end end
+		local have, cand = {}, {}
 		for uid, f in pairs(inv) do
 			local c = FishCat[f.id]
-			if not f.locked and c and L.rarity[RARITY_LV[c.rarity] or 0] then
-				if lockFishByUid(uid) then n = n + 1 end
+			local lv = c and RARITY_LV[c.rarity] or 0
+			if lv > 0 then
+				if f.locked or LOCKED[uid] then
+					have[lv] = (have[lv] or 0) + 1
+				else
+					cand[lv] = cand[lv] or {}
+					cand[lv][#cand[lv] + 1] = { uid = uid, w = f.w }
+				end
+			end
+		end
+		for lv = 1, 7 do
+			local need = (L.rarity[lv] or 0) - (have[lv] or 0)
+			if need > 0 and cand[lv] then
+				table.sort(cand[lv], function(a, b) return a.w > b.w end)
+				for i = 1, math.min(need, #cand[lv]) do
+					local x = cand[lv][i]
+					if lockFishByUid(x.uid) then
+						LOCKED[x.uid] = true
+						n = n + 1
+					end
+				end
 			end
 		end
 	end
@@ -4733,19 +4754,20 @@ local sellStatusLbl = addWrapLabel(gSellStat, "0 条")
 gLock:AddToggle("AutoLockFish", {
 	Text = "自动锁定高品质鱼",
 	Default = false,
-	Tooltip = "按图鉴真实稀有度锁定；在下方勾选要锁的稀有度",
+	Tooltip = "按图鉴真实稀有度锁定；下方按条数设置每个稀有度保留数量",
 	Callback = function(v)
 		CFG.autoLock.enabled = (v == true)
 		if v then autoLockNewFish() end
 	end,
 })
 for lv, name in ipairs({ "普通", "优秀", "稀有", "史诗", "传说", "神话", "神圣" }) do
-	gLock:AddToggle("AutoLockR" .. lv, {
-		Text = "锁定 " .. name,
-		Default = CFG.autoLock.rarity[lv] == true,
+	gLock:AddSlider("AutoLockC" .. lv, {
+		Text = "锁定 " .. name .. " 条数",
+		Default = CFG.autoLock.rarity[lv] or 0,
+		Min = 0, Max = 100, Rounding = 0, Compact = false,
 		Callback = function(v)
-			CFG.autoLock.rarity[lv] = (v == true)
-			if CFG.autoLock.enabled and v then autoLockNewFish() end
+			CFG.autoLock.rarity[lv] = math.clamp(math.floor(tonumber(v) or 0), 0, 100)
+			if CFG.autoLock.enabled then autoLockNewFish() end
 		end,
 	})
 end
