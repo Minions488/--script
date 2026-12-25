@@ -2455,6 +2455,7 @@ local CFG = {
 	autoRepeatQuest = false,
 	autoQTE = false,
 	firstPull10x = false,
+	autoCraftRainbow = false,
 	questDifficulty = "Easy",
 	autoLock = { enabled = false, minRarity = 5, rainbow = false, lockQuest = false },
 }
@@ -2486,6 +2487,7 @@ local state = {
 	currentIsland = "检测中",
 	currentIslandId = nil,
 	selling = false,
+	craftBusy = false,
 	busyJob = nil,
 	stopWhenRoundDone = false,
 	runId = 0,
@@ -2976,16 +2978,19 @@ local function getSellMod()
 	end
 	return _sellMod
 end
-local function lockFishByUid(uid)
+local function setFishLock(uid, want)
 	if not uid then return false end
 	local m = getSellMod()
 	if not m then return false end
 	for _ = 1, 2 do
 		local ok, st, lockedNow = pcall(function() return m.ToggleLock(m, tostring(uid)) end)
 		if not ok or st ~= 0 then return false end
-		if lockedNow == true then return true end
+		if lockedNow == want then return true end
 	end
 	return false
+end
+local function lockFishByUid(uid)
+	return setFishLock(uid, true)
 end
 local LOCKED = {}
 local function parseQuestRequiredFish()
@@ -3063,6 +3068,7 @@ local function lockAllFish()
 	return n
 end
 local function runAutoLock()
+	if state.craftBusy then return end
 	local L = CFG.autoLock
 	if L.lockQuest then
 		local nq = lockQuestFish()
@@ -3649,6 +3655,8 @@ local function questJob(startDelay, fn)
 	if quest.busy then return false end
 	quest.busy = true
 	task.spawn(function()
+		local cw = os.clock()
+		while state.craftBusy and alive() and os.clock() - cw < 30 do task.wait(0.2) end
 		if state.busyJob == "sell" then
 			state.sellAbort = true
 			for _ = 1, 40 do
@@ -3940,7 +3948,7 @@ local function loopMain(myRun)
 	state.loops = math.max(0, state.loops - 1)
 end
 startAuto = function(silent)
-	if state.active or state.starting then return end
+	if state.active or state.starting or state.craftBusy then return end
 	state.starting = true
 	state.startCancel = false
 	local okAll, err = pcall(function()
@@ -4603,27 +4611,41 @@ local sellCfg = {
 	timerEnabled = false,
 	intervalMin = 30,
 	nextAt = 0,
+	retryAt = 0,
 }
 -- ===== 自动卖鱼：找最近鱼贩→微步靠近→Sell All→Confirm（实测流程） =====
 local function findFishMerchant()
-	local islands=WS:FindFirstChild("World") and WS.World:FindFirstChild("Islands")
 	local char=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
-	if not islands or not char then return nil,math.huge end
+	if not char then return nil,math.huge end
 	local best,bestD=nil,math.huge
-	for _,is in ipairs(islands:GetChildren()) do
-		local inter=is:FindFirstChild("Interactives")
-		if inter then for _,c in ipairs(inter:GetChildren()) do
+	local function consider(c)
+		if not c:IsA("Model") then return end
+		local h=c:FindFirstChild("HumanoidRootPart")
+		if not h then return end
+		local d=(h.Position-char.Position).Magnitude
+		if d<bestD then bestD=d;best=c end
+	end
+	local islands=WS:FindFirstChild("World") and WS.World:FindFirstChild("Islands")
+	if islands then
+		for _,is in ipairs(islands:GetChildren()) do
+			local inter=is:FindFirstChild("Interactives")
+			if inter then for _,c in ipairs(inter:GetChildren()) do
+				local n=c.Name:lower()
+				if n:find("fish_seller") or n:find("fish_merchant") then consider(c) end
+			end end
+		end
+	end
+	if not best then
+		for _,c in ipairs(WS:GetDescendants()) do
 			local n=c.Name:lower()
-			if (n:find("fish_seller") or n:find("fish_merchant")) and c:IsA("Model") then
-				local h=c:FindFirstChild("HumanoidRootPart")
-				if h then local d=(h.Position-char.Position).Magnitude; if d<bestD then bestD=d;best=c end end
-			end
-		end end
+			if c:IsA("Model") and (n:find("fish_seller") or n:find("fish_merchant")) then consider(c) end
+		end
 	end
 	return best,bestD
 end
 local function sellAllFish(immediate)
 	if state.selling then notify("卖鱼进行中") return false end
+	if state.craftBusy then notify("正在兑换彩虹饵料，请稍后") return false end
 	if state.busyJob == "quest" or quest.busy then return false end
 	if fishCount(true) <= 0 then notify("库存为 0，无需卖出") return false end
 	state.selling=true
@@ -4651,6 +4673,7 @@ local function sellAllFish(immediate)
 		pcall(function() skillToggle:SetValue(false) end)
 	end
 	if wasActive then state.wanted=false end
+	if wasActive and not immediate then notify("等待本轮结束后卖鱼", 3) end
 	local function sellFlow()
 		if wasActive and immediate then
 			stopAuto(true)
@@ -4662,6 +4685,7 @@ local function sellAllFish(immediate)
 			while state.active and alive() and os.clock() < deadline do
 				if state.sellAbort then
 					state.stopWhenRoundDone = false
+					sellCfg.retryAt = os.clock() + 2
 					notify("卖鱼让位任务，已中止"); restoreAfterSell(); return
 				end
 				task.wait(0.2)
@@ -4671,13 +4695,13 @@ local function sellAllFish(immediate)
 				stopAuto(true)
 			end
 		end
-		if state.sellAbort then notify("卖鱼让位任务，已中止"); restoreAfterSell(); return end
+		if state.sellAbort then sellCfg.retryAt = os.clock() + 2 notify("卖鱼让位任务，已中止"); restoreAfterSell(); return end
 		local npc=findFishMerchant()
-		if not npc then notify("找不到鱼贩NPC"); restoreAfterSell(); return end
+		if not npc then sellCfg.retryAt = os.clock() + 6 notify("找不到鱼贩NPC"); restoreAfterSell(); return end
 		local hrp=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
 		local nh=npc:FindFirstChild("HumanoidRootPart")
 		local pp=nh and nh:FindFirstChildOfClass("ProximityPrompt")
-		if not (hrp and nh and pp) then notify("鱼贩交互异常"); restoreAfterSell(); return end
+		if not (hrp and nh and pp) then sellCfg.retryAt = os.clock() + 6 notify("鱼贩交互异常"); restoreAfterSell(); return end
 		local returnCF = hrp.CFrame
 		local function returnToOrigin()
 			if not hrp or not hrp.Parent then return end
@@ -4688,7 +4712,7 @@ local function sellAllFish(immediate)
 			if away.Magnitude < 0.1 then away = Vector3.new(0, 0, 1) end
 			local destS = groundDest(nh.Position + away.Unit * 8, npc)
 			glideTo(destS, { ignore = npc, speed = AVOID.sellSpeed, abort = function() return state.sellAbort end })
-			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
+			if state.sellAbort then sellCfg.retryAt = os.clock() + 2 notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
 		end
 		task.wait(0.3)
 		autoLockNewFish() -- Sell All 会卖掉所有未锁的鱼，卖之前先锁一遍
@@ -4696,7 +4720,7 @@ local function sellAllFish(immediate)
 		while lockBusy and os.clock() - lockWait < 8 do task.wait(0.1) end
 		pcall(function() firesignal(pp.Triggered,pp) end)
 		for _ = 1, 9 do
-			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
+			if state.sellAbort then sellCfg.retryAt = os.clock() + 2 notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
 			task.wait(0.3)
 		end
 		local dlg=me.PlayerGui:FindFirstChild("Dialogue")
@@ -4706,12 +4730,13 @@ local function sellAllFish(immediate)
 			for _,c in ipairs(a:GetDescendants()) do if c:IsA("TextButton") then local t=c:FindFirstChild("Title"); if t then local ok,x=pcall(function() return t.Text end); if ok and x and x:lower():find(name:lower()) then pcall(function() firesignal(c.Activated) end); return true end end end end
 			return false
 		end
-		if not clickOpt("Sell All") then notify("未找到 Sell All 选项"); returnToOrigin(); restoreAfterSell(); return end
+		if not clickOpt("Sell All") then sellCfg.retryAt = os.clock() + 6 notify("未找到 Sell All 选项"); returnToOrigin(); restoreAfterSell(); return end
 		for _ = 1, 8 do
-			if state.sellAbort then notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
+			if state.sellAbort then sellCfg.retryAt = os.clock() + 2 notify("卖鱼让位任务，已中止"); returnToOrigin(); restoreAfterSell(); return end
 			task.wait(0.3)
 		end
 		local sold = clickOpt("Confirm")
+		sellCfg.retryAt = os.clock() + (sold and 2 or 6)
 		notify(sold and "已确认出售" or "未找到确认选项")
 		task.wait(2)
 		for k=1,3 do
@@ -4726,6 +4751,7 @@ local function sellAllFish(immediate)
 	task.spawn(function()
 		local ok, err = pcall(sellFlow)
 		if not ok then
+			sellCfg.retryAt = os.clock() + 6
 			warn("[钓鱼大师] 卖鱼流程异常:", err)
 			notify("卖鱼流程异常，已自动恢复", 3)
 		end
@@ -4832,13 +4858,19 @@ local gLock = tabSell:AddRightGroupbox("自动锁鱼")
 gSell:AddToggle("AutoSellByStock", {
 	Text = "库存达标卖出",
 	Default = false,
-	Callback = function(v) sellCfg.enabled = (v == true) end,
+	Callback = function(v)
+		sellCfg.enabled = (v == true)
+		sellCfg.retryAt = 0
+	end,
 })
 gSell:AddSlider("AutoSellThreshold", {
 	Text = "库存阈值（条）",
 	Default = sellCfg.threshold,
 	Min = 1, Max = 50, Rounding = 0, Compact = false,
-	Callback = function(v) sellCfg.threshold = math.clamp(math.floor(tonumber(v) or 50), 1, 50) end,
+	Callback = function(v)
+		sellCfg.threshold = math.clamp(math.floor(tonumber(v) or 50), 1, 50)
+		sellCfg.retryAt = 0
+	end,
 })
 gSell:AddToggle("AutoSellByTimer", {
 	Text = "定时卖出",
@@ -4846,6 +4878,7 @@ gSell:AddToggle("AutoSellByTimer", {
 	Callback = function(v)
 		sellCfg.timerEnabled = (v == true)
 		sellCfg.nextAt = os.time() + sellCfg.intervalMin * 60
+		sellCfg.retryAt = 0
 	end,
 })
 gSell:AddSlider("AutoSellInterval", {
@@ -4922,6 +4955,173 @@ gLock:AddButton({ Text = "立即锁任务要求的鱼", Func = function()
 	local n, req = lockQuestFish()
 	notify("任务要求 " .. #req .. " 条 · 新锁 " .. n .. " 条", 4)
 end })
+gLock:AddToggle("AutoCraftRainbow", {
+	Text = "自动兑换彩虹饵料",
+	Default = CFG.autoCraftRainbow,
+	Tooltip = "集齐 3 种传说鱼各 1 条后：解锁→走近 NPC→打开 Craft→兑换",
+	Callback = function(v) CFG.autoCraftRainbow = (v == true) end,
+})
+local craftNpc
+local function findCraftNpc()
+	if craftNpc and craftNpc.Parent then return craftNpc end
+	for _, d in ipairs(WS:GetDescendants()) do
+		if d:GetAttribute("InteractiveId") == "npc_rainbow_bait_crafter" then
+			craftNpc = d
+			return d
+		end
+	end
+	return nil
+end
+local function rainbowCraftTodo()
+	local inv = refreshInv()
+	if not inv then return nil, "读取背包失败" end
+	local have, best = {}, {}
+	for uid, f in pairs(inv) do
+		if RAINBOW_IDS[f.id] then
+			if f.locked then
+				local b = best[f.id]
+				if not b or f.w < b.w then best[f.id] = { uid = uid, w = f.w } end
+			else
+				have[f.id] = true
+			end
+		end
+	end
+	local todo = {}
+	for id in pairs(RAINBOW_IDS) do
+		if not have[id] then
+			local b = best[id]
+			if not b then
+				local c = FishCat[id]
+				return nil, "缺少 " .. (c and c.name or id)
+			end
+			todo[#todo + 1] = b.uid
+		end
+	end
+	return todo
+end
+local function craftRainbow()
+	if state.craftBusy then return false, "忙碌中", false end
+	if state.selling or nav.active or state.busyJob or state.pausedByQuest or quest.busy or state.starting then
+		return false, "忙碌中", false
+	end
+	local todo, missing = rainbowCraftTodo()
+	if not todo then return false, missing, false end
+	local st = getState()
+	if not state.active and st ~= "Idling" and st ~= "Idle" then return false, "钓鱼中", false end
+	state.craftBusy = true
+	local wasAuto = state.active
+	if wasAuto then
+		stopAuto(true)
+		local tw = os.clock()
+		while state.loops > 0 and os.clock() - tw < 1.5 do task.wait(0.05) end
+		tw = os.clock()
+		while getState() ~= "Idling" and getState() ~= "Idle" and os.clock() - tw < 2.5 do task.wait(0.1) end
+	end
+	local st2 = getState()
+	if st2 ~= "Idling" and st2 ~= "Idle" then
+		state.craftBusy = false
+		if fishToggle and fishToggle.Value then pcall(startAuto, true) end
+		return false, "钓鱼中", false
+	end
+	local ok, a, b = pcall(function()
+		for _, uid in ipairs(todo) do
+			if not setFishLock(uid, false) then return false, "解锁材料鱼失败" end
+		end
+		local npc = findCraftNpc()
+		if not npc then
+			local isl = detectCurrentIsland and detectCurrentIsland()
+			if isl and isl.id ~= "island_lotus" then
+				travelTo("island_lotus")
+				return false, "正在前往莲花岛"
+			end
+			return false, "未找到兑换 NPC（请到莲花岛 Hua Heshang 附近）"
+		end
+		local hrp = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+		local nh = npc:FindFirstChild("HumanoidRootPart")
+		if not (hrp and nh) then return false, "角色未就绪" end
+		if (hrp.Position - nh.Position).Magnitude > 9 then
+			if not approachNPC(npc, 8) then approachNPC(npc, 10) end
+			task.wait(0.2)
+		end
+		local dist = (hrp.Position - nh.Position).Magnitude
+		if dist > 12 then return false, string.format("距 NPC 太远(%.0f)", dist) end
+		local ic = require(RS.Controllers:FindFirstChild("InteractiveController"))
+		if not (ic and ic:Activate(me, "npc_rainbow_bait_crafter", npc)) then
+			return false, "打开 Craft 界面失败"
+		end
+		task.wait(0.35)
+		local SP = require(RS.Data.Packets.SuperBossPackets)
+		local msgs = { [1] = "数据未加载", [2] = "距离太远", [3] = "缺少材料", [4] = "已达上限", [5] = "缺少材料鱼", [6] = "正在制作", [7] = "兑换失败", [8] = "岛屿未解锁" }
+		local function totalFish()
+			local inv2 = refreshInv()
+			if not inv2 then return 0 end
+			local n = 0
+			for _, f in pairs(inv2) do
+				if RAINBOW_IDS[f.id] then n = n + 1 end
+			end
+			return n
+		end
+		local made, stop = 0, nil
+		for _ = 1, 50 do
+			local todo2, missing2 = rainbowCraftTodo()
+			if not todo2 then
+				if made == 0 then stop = missing2 end
+				break
+			end
+			local unlockedOk = true
+			for _, uid in ipairs(todo2) do
+				if not setFishLock(uid, false) then unlockedOk = false; break end
+			end
+			if not unlockedOk then stop = "解锁材料鱼失败"; break end
+			local before = totalFish()
+			local okReq, status = pcall(function() return SP.CraftBait:Fire() end)
+			if not okReq then stop = "兑换请求失败"; break end
+			if status ~= 0 then stop = msgs[status] or ("兑换失败(" .. tostring(status) .. ")"); break end
+			made = made + 1
+			local tw2 = os.clock()
+			local after = totalFish()
+			while after > before - 3 and os.clock() - tw2 < 1.5 do
+				task.wait(0.08)
+				after = totalFish()
+			end
+			if after > before - 3 then stop = "库存未刷新，已停止"; break end
+			task.wait(0.1)
+		end
+		pcall(function() require(RS.Controllers:FindFirstChild("UIController")):Close("Craft") end)
+		if made > 0 then
+			local msg = "已兑换彩虹饵料 x" .. made
+			if stop and not stop:find("^缺少") then msg = msg .. "（" .. stop .. "）" end
+			return true, msg
+		end
+		return false, stop or "缺少材料鱼"
+	end)
+	state.craftBusy = false
+	if fishToggle and fishToggle.Value then pcall(startAuto, true) end
+	if not ok then return false, "异常: " .. tostring(a), true end
+	return a == true, tostring(b or a), true
+end
+task.spawn(function()
+	local lastMsg, lastAt = "", 0
+	while alive() do
+		task.wait(0.5)
+		if CFG.autoCraftRainbow and not state.craftBusy then
+			local ok, msg, tried = craftRainbow()
+			if tried then
+				if ok then
+					notify(msg, 4)
+					lastMsg, lastAt = "", 0
+					task.wait(1)
+				else
+					if msg ~= lastMsg or os.clock() - lastAt > 6 then
+						notify(msg, 4)
+						lastMsg, lastAt = msg, os.clock()
+					end
+					task.wait(2)
+				end
+			end
+		end
+	end
+end)
 
 local gIsland = tabNav:AddLeftGroupbox("岛屿")
 local gCar = tabNav:AddRightGroupbox("车辆")
@@ -5008,6 +5208,307 @@ gMaint:AddButton({
 })
 gMaint:AddButton({ Text = "卸载脚本", Func = fullCleanup })
 
+do
+local function __srv()
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local AGE_FILE = "WuScript/hop_server_age.json"
+local ageDb, ageLoaded = nil, false
+local function loadAge()
+	if ageLoaded then return ageDb end
+	ageLoaded = true
+	ageDb = {}
+	pcall(function()
+		if isfile and isfile(AGE_FILE) then
+			local d = HttpService:JSONDecode(readfile(AGE_FILE))
+			if type(d) == "table" then ageDb = d end
+		end
+	end)
+	local now = os.time()
+	local cur = ageDb[game.JobId]
+	if type(cur) ~= "table" then cur = {} ageDb[game.JobId] = cur end
+	if not cur.first then cur.first = now end
+	cur.last = now
+	return ageDb
+end
+local function saveAge()
+	if not ageDb then return end
+	pcall(function()
+		if writefile then writefile(AGE_FILE, HttpService:JSONEncode(ageDb)) end
+	end)
+end
+local function noteServers(set)
+	local db = loadAge()
+	local now = os.time()
+	local present = {}
+	for id in pairs(set) do
+		present[id] = true
+		local rec = db[id]
+		if type(rec) ~= "table" then rec = {} db[id] = rec end
+		if not rec.first then rec.first = now end
+		rec.last = now
+	end
+	for id, rec in pairs(db) do
+		if not present[id] and type(rec) == "table" and now - (tonumber(rec.last) or 0) > 43200 then
+			db[id] = nil
+		end
+	end
+	saveAge()
+end
+local function httpGet(url)
+	local ok, res = pcall(function() return game:HttpGet(url) end)
+	if ok and type(res) == "string" and #res > 0 then return res end
+	if type(request) == "function" then
+		local ok2, r = pcall(request, { Url = url, Method = "GET" })
+		if ok2 and type(r) == "table" and type(r.Body) == "string" then return r.Body end
+	end
+	if type(http_request) == "function" then
+		local ok3, r = pcall(http_request, { Url = url, Method = "GET" })
+		if ok3 and type(r) == "table" and type(r.Body) == "string" then return r.Body end
+	end
+	return nil
+end
+local function fetchServers(order)
+	local list, set = {}, {}
+	local cursor
+	for _ = 1, 6 do
+		local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=" .. order .. "&limit=100&excludeFullGames=false"
+		if cursor then url = url .. "&cursor=" .. cursor end
+		local raw = httpGet(url)
+		if not raw then break end
+		local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
+		if not ok or type(data) ~= "table" or type(data.data) ~= "table" then break end
+		for _, s in ipairs(data.data) do
+			if type(s) == "table" and type(s.id) == "string" and not set[s.id] then
+				set[s.id] = s
+				list[#list + 1] = s
+			end
+		end
+		cursor = data.nextPageCursor
+		if not cursor or cursor == "" then break end
+		task.wait(0.05)
+	end
+	return list, set
+end
+local function sortCandidates(list)
+	table.sort(list, function(a, b)
+		local pa, pb = tonumber(a.playing) or 0, tonumber(b.playing) or 0
+		if pa ~= pb then return pa < pb end
+		local fa, fb = tonumber(a.ping) or 9999, tonumber(b.ping) or 9999
+		return fa < fb
+	end)
+end
+local trackerStarted = false
+local function startTracker()
+	if trackerStarted then return end
+	trackerStarted = true
+	task.spawn(function()
+		task.wait(10)
+		while alive() do
+			local _, set = fetchServers("Asc")
+			if next(set) then noteServers(set) end
+			task.wait(45)
+		end
+	end)
+end
+local function queueReload()
+	local q
+	if type(queue_on_teleport) == "function" then q = queue_on_teleport
+	elseif type(syn) == "table" and type(syn.queue_on_teleport) == "function" then q = syn.queue_on_teleport
+	elseif type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" then q = fluxus.queue_on_teleport
+	elseif type(Krnl) == "table" and type(Krnl.queue_on_teleport) == "function" then q = Krnl.queue_on_teleport
+	elseif type(getgenv) == "function" and type(getgenv().queue_on_teleport) == "function" then q = getgenv().queue_on_teleport
+	end
+	if not q then return false end
+	local payload = [==[
+repeat task.wait() until game:IsLoaded()
+pcall(function()
+	if game.PlaceId ~= 99925503388128 then return end
+	if not isfile then return end
+	local paths = { "WuScript/fishing_master.lua", "fishing_master.lua", "钓鱼大师源码.lua" }
+	for _, path in ipairs(paths) do
+		if isfile(path) then
+			local src = readfile(path)
+			if type(src) == "string" and #src > 0 then
+				local fn = loadstring(src)
+				if fn then fn() return end
+			end
+		end
+	end
+end)
+]==]
+	local ok = pcall(q, payload)
+	return ok
+end
+local function doTeleport(jobId)
+	pcall(releaseInputs)
+	local queued = queueReload()
+	local ok = pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, jobId, me) end)
+	if ok then
+		if not queued then notify("执行器不支持跳服自动加载，跳转后请手动加载", 4) end
+		return true
+	end
+	local ok2, err = pcall(function()
+		local opts = Instance.new("TeleportOptions")
+		opts.ServerInstanceId = jobId
+		TeleportService:TeleportAsync(game.PlaceId, { me }, opts)
+	end)
+	if ok2 then
+		if not queued then notify("执行器不支持跳服自动加载，跳转后请手动加载", 4) end
+		return true
+	end
+	notify("跳转失败：" .. tostring(err), 4)
+	return false
+end
+AVOID.queueReload = queueReload
+local function hopServer(mode, dry, waitSec)
+	if mode == "specified" then
+		local raw = tostring(AVOID.hopJobId or ""):gsub("%s+", "")
+		local job = raw:match("[?&]gameInstanceId=([%w%-_]+)") or raw:match("[?&]jobId=([%w%-_]+)") or raw
+		if #job < 6 or not job:match("^[%w%-_]+$") then
+			notify("请输入有效的服务器 JobId 或链接", 3)
+			return nil
+		end
+		if job == game.JobId then notify("已经是当前服务器", 3) return nil end
+		if dry then return { id = job } end
+		notify("正在跳转到指定服务器…", 3)
+		task.wait(0.4)
+		if doTeleport(job) then return { id = job } end
+		return nil
+	end
+	if mode == "min" or mode == "max" then
+		local _, set = fetchServers(mode == "min" and "Asc" or "Desc")
+		if not next(set) then notify("获取服务器列表失败", 3) return nil end
+		noteServers(set)
+		startTracker()
+		local list = {}
+		for _, s in pairs(set) do
+			local playing = tonumber(s.playing) or 0
+			local maxp = tonumber(s.maxPlayers) or 20
+			if s.id ~= game.JobId and playing < maxp then list[#list + 1] = s end
+		end
+		if #list == 0 then notify("没有可加入的服务器", 3) return nil end
+		sortCandidates(list)
+		local pick = list[1]
+		if mode == "max" then
+			for _, s in ipairs(list) do
+				local pp, bp = tonumber(s.playing) or 0, tonumber(pick.playing) or 0
+				if pp > bp or (pp == bp and (tonumber(s.ping) or 9999) < (tonumber(pick.ping) or 9999)) then pick = s end
+			end
+		end
+		if dry then return pick end
+		notify(string.format("跳转到%s：%d/%d 人 · ping %sms",
+			mode == "min" and "最少人服" or "最多人服",
+			tonumber(pick.playing) or 0, tonumber(pick.maxPlayers) or 20,
+			tostring(math.floor(tonumber(pick.ping) or 0))), 3)
+		task.wait(0.5)
+		doTeleport(pick.id)
+		return pick
+	end
+	startTracker()
+	notify("正在查找最新服务器…", 3)
+	local _, baseSet = fetchServers("Asc")
+	if not next(baseSet) then notify("获取服务器列表失败", 3) return nil end
+	noteServers(baseSet)
+	local db = loadAge()
+	local minFirst, maxFirst
+	for id, s in pairs(baseSet) do
+		local playing = tonumber(s.playing) or 0
+		local maxp = tonumber(s.maxPlayers) or 20
+		if id ~= game.JobId and playing < maxp then
+			local rec = db[id]
+			local f = type(rec) == "table" and (tonumber(rec.first) or 0) or 0
+			if not minFirst or f < minFirst then minFirst = f end
+			if not maxFirst or f > maxFirst then maxFirst = f end
+		end
+	end
+	local settle = waitSec
+	if settle == nil then settle = (maxFirst and minFirst and maxFirst > minFirst) and 0 or 18 end
+	local set = baseSet
+	local freshList = nil
+	if settle > 0 then
+		local deadline = os.clock() + settle
+		while alive() and os.clock() < deadline do
+			task.wait(2.5)
+			local _, s2 = fetchServers("Asc")
+			if next(s2) then
+				local fresh = nil
+				for id, s in pairs(s2) do
+					if not baseSet[id] and id ~= game.JobId and db[id] == nil then
+						local playing = tonumber(s.playing) or 0
+						local maxp = tonumber(s.maxPlayers) or 20
+						if playing < maxp then
+							fresh = fresh or {}
+							fresh[#fresh + 1] = s
+						end
+					end
+				end
+				set = s2
+				noteServers(s2)
+				if fresh then freshList = fresh break end
+			end
+		end
+	end
+	local cands
+	if freshList and #freshList > 0 then
+		sortCandidates(freshList)
+		cands = freshList
+	else
+		local wrapped = {}
+		for id, s in pairs(set) do
+			local playing = tonumber(s.playing) or 0
+			local maxp = tonumber(s.maxPlayers) or 20
+			if id ~= game.JobId and playing < maxp then
+				local rec = db[id]
+				local first = type(rec) == "table" and (tonumber(rec.first) or 0) or 0
+				wrapped[#wrapped + 1] = { s = s, first = first }
+			end
+		end
+		if #wrapped == 0 then notify("没有可加入的服务器", 3) return nil end
+		table.sort(wrapped, function(a, b)
+			if a.first ~= b.first then return a.first > b.first end
+			local pa, pb = tonumber(a.s.playing) or 0, tonumber(b.s.playing) or 0
+			if pa ~= pb then return pa < pb end
+			return (tonumber(a.s.ping) or 9999) < (tonumber(b.s.ping) or 9999)
+		end)
+		cands = {}
+		for i, w in ipairs(wrapped) do cands[i] = w.s end
+	end
+	local pick = cands[1]
+	if dry then return pick end
+	notify(string.format("跳转到最新：%d/%d 人 · ping %sms",
+		tonumber(pick.playing) or 0, tonumber(pick.maxPlayers) or 20,
+		tostring(math.floor(tonumber(pick.ping) or 0))), 3)
+	task.wait(0.5)
+	doTeleport(pick.id)
+	return pick
+end
+
+local gServer = tabSys:AddLeftGroupbox("服务器")
+AVOID.serverStatusLbl = addWrapLabel(gServer, "当前服务器：-")
+AVOID.hopServer = hopServer
+gServer:AddButton({ Text = "跳到人数最少", Func = function() hopServer("min") end })
+gServer:AddButton({ Text = "跳到人数最多", Func = function() hopServer("max") end })
+gServer:AddButton({
+	Text = "跳到最新服务器",
+	Tooltip = "按首见时间选相对最新；无记录时短等新服出现",
+	Func = function() hopServer("new") end,
+})
+gServer:AddInput("HopJobId", {
+	Text = "指定服务器 JobId / 链接",
+	Placeholder = "粘贴 JobId 或含 gameInstanceId= 的链接",
+	Callback = function(v) AVOID.hopJobId = tostring(v or "") end,
+})
+gServer:AddButton({
+	Text = "跳转到指定服务器",
+	Tooltip = "跳转后自动重新加载本脚本（仅限钓鱼大师）",
+	Func = function() hopServer("specified") end,
+})
+AVOID.startTracker = startTracker
+end
+__srv()
+end
+
 Obsidian:OnUnload(cleanupAll)
 pcall(function() WU_BG.tab(Obsidian, Window) end)
 -- ===================== 9. 实时状态面板刷新（0.4s 低频） =====================
@@ -5018,7 +5519,7 @@ local function setLbl(lbl, txt)
 	lblCache[lbl] = txt
 	pcall(function() lbl:SetText(txt) end)
 end
-local sellRetryAt, dlgSince, camBadSince = 0, nil, nil
+local dlgSince, camBadSince = nil, nil
 local superAt, superFails, zombieSince = 0, 0, nil
 task.spawn(function()
 	while alive() do
@@ -5033,6 +5534,9 @@ task.spawn(function()
 			state.currentIslandId = current and current.id or nil
 		end
 		setLbl(islandStatusLbl, "岛屿：" .. tostring(state.currentIsland))
+		if AVOID.serverStatusLbl then
+			setLbl(AVOID.serverStatusLbl, string.format("当前服务器：%d 人 · JobId %s", #Players:GetPlayers(), tostring(game.JobId):sub(1, 8)))
+		end
 		if statusLbl then
 			local elapsed = (state.active and state.startTime > 0) and math.floor(os.clock() - state.startTime) or 0
 			local txt = string.format("%s · %s\n收获 %d 条 · 收线 %d 次 · %02d:%02d\n任务：%s",
@@ -5043,7 +5547,7 @@ task.spawn(function()
 			end
 			setLbl(statusLbl, txt)
 		end
-		-- 锁定的鱼卖不掉，达标只看可卖数量，否则锁多了会反复空跑鱼贩
+		-- 库存达标看总数，但必须至少有 1 条可卖的（锁定的卖不掉）
 		local sellable = invCount
 		if invCache then
 			sellable = 0
@@ -5051,13 +5555,12 @@ task.spawn(function()
 				if not fish.locked then sellable = sellable + 1 end
 			end
 		end
-		if not state.selling and not state.busyJob and not quest.busy and sellable > 0 and os.clock() >= sellRetryAt then
-			local due = (sellCfg.enabled and sellable >= sellCfg.threshold)
-				or (sellCfg.timerEnabled and os.time() >= sellCfg.nextAt)
-			if due then
-				sellCfg.nextAt = os.time() + sellCfg.intervalMin * 60
-				sellRetryAt = os.clock() + 90
-				sellAllFish()
+		local stockDue = sellCfg.enabled and invCount >= sellCfg.threshold and sellable > 0
+		if not state.selling and not state.craftBusy and not state.busyJob and not quest.busy and sellable > 0 and os.clock() >= sellCfg.retryAt then
+			local dueTimer = sellCfg.timerEnabled and os.time() >= sellCfg.nextAt
+			if stockDue or dueTimer then
+				if dueTimer then sellCfg.nextAt = os.time() + sellCfg.intervalMin * 60 end
+				if not sellAllFish() then sellCfg.retryAt = os.clock() + 2 end
 			end
 		end
 		if state.active and not state.busyJob and not state.selling and dialogueOpen() then
@@ -5083,8 +5586,8 @@ task.spawn(function()
 			end
 		end
 		if sellStatusLbl then
-			local txt = string.format("当前库存：%d 条（可卖 %d）\n可卖达标：%s（≥ %d）\n定时卖出：%s",
-				invCount, sellable, sellCfg.enabled and "开" or "关", sellCfg.threshold,
+			local txt = string.format("当前库存：%d 条（可卖 %d）\n库存达标：%s（≥ %d）\n定时卖出：%s",
+				invCount, sellable, not sellCfg.enabled and "关" or (stockDue and "是" or "否"), sellCfg.threshold,
 				sellCfg.timerEnabled and "开" or "关")
 			if sellCfg.timerEnabled then
 				local left = math.max(0, sellCfg.nextAt - os.time())
@@ -5106,7 +5609,7 @@ task.spawn(function()
 			else
 				zombieSince = nil
 				if not state.starting and state.loops == 0 and not state.pausedByQuest and not state.busyJob
-					and not state.selling and not quest.busy and not nav.active and isAliveChar()
+					and not state.selling and not state.craftBusy and not quest.busy and not nav.active and isAliveChar()
 					and os.clock() - state.lastToggle > 1.5 and os.clock() >= superAt then
 					superFails = superFails + 1
 					superAt = os.clock() + math.min(2 * superFails, 15)
@@ -5160,6 +5663,8 @@ env.__FISH_MASTER = {
 	cleanup = fullCleanup,
 	autoLockFish = autoLockNewFish,
 	lockAllFish = lockAllFish,
+	craftRainbow = craftRainbow,
+	hopServer = AVOID.hopServer,
 	applyGhost = applyGhost,
 	setGhost = setGhost,
 	getState = getState,
