@@ -3298,6 +3298,38 @@ local AVOID = {
 	sellSpeed = 40,
 	ignoreGroundNormalY = 0.5,
 }
+AVOID.grantVisible = function()
+	local pg = me.PlayerGui
+	local loot = pg and pg:FindFirstChild("Loot")
+	local g = loot and loot:FindFirstChild("Grant")
+	if not g then return false end
+	local ok, v = pcall(function() return g.Visible end)
+	return ok and v == true
+end
+AVOID.dismissGrant = function(timeout)
+	local t0 = os.clock()
+	local limit = timeout or 8
+	local saw = false
+	local quietFrom = os.clock()
+	while alive() and os.clock() - t0 < limit do
+		if AVOID.grantVisible() then
+			saw = true
+			local cx, cy = screenCenter()
+			local n = 0
+			while alive() and AVOID.grantVisible() and os.clock() - t0 < limit do
+				n = n + 1
+				tap((n % 2 == 1) and "touchU" or "touchG", cx, cy, CFG.tapHold)
+				task.wait(0.2)
+			end
+			quietFrom = os.clock()
+		else
+			task.wait(0.12)
+			if os.clock() - quietFrom >= (saw and 1.0 or 2.2) then break end
+		end
+	end
+	if lootVisible() then clearLootBlocking(1.5) end
+	return saw
+end
 local function avoidParams(extra)
 	local rp = RaycastParams.new()
 	rp.FilterType = Enum.RaycastFilterType.Exclude
@@ -4959,7 +4991,10 @@ gLock:AddToggle("AutoCraftRainbow", {
 	Text = "自动兑换彩虹饵料",
 	Default = CFG.autoCraftRainbow,
 	Tooltip = "集齐 3 种传说鱼各 1 条后：解锁→走近 NPC→打开 Craft→兑换",
-	Callback = function(v) CFG.autoCraftRainbow = (v == true) end,
+	Callback = function(v)
+		CFG.autoCraftRainbow = (v == true)
+		if v ~= true then state.craftOrigin = nil end
+	end,
 })
 local craftNpc
 local function findCraftNpc()
@@ -5008,6 +5043,29 @@ local function craftRainbow()
 	if not todo then return false, missing, false end
 	local st = getState()
 	if not state.active and st ~= "Idling" and st ~= "Idle" then return false, "钓鱼中", false end
+	local origin = state.craftOrigin
+	if origin and os.clock() - (origin.t or 0) > 180 then origin = nil end
+	if not origin then
+		local ho = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+		if ho then
+			origin = { cf = ho.CFrame, island = detectCurrentIsland and detectCurrentIsland() or nil, t = os.clock() }
+			state.craftOrigin = origin
+		end
+	end
+	local function restoreOrigin()
+		if not origin or not origin.cf then return end
+		local curIsl = detectCurrentIsland and detectCurrentIsland()
+		if origin.island and curIsl and origin.island.id and curIsl.id and origin.island.id ~= curIsl.id then
+			pcall(travelTo, origin.island.id)
+			curIsl = detectCurrentIsland and detectCurrentIsland()
+		end
+		local h = me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+		if not h then return end
+		local sameIsland = (not origin.island) or (not curIsl) or (not origin.island.id) or (not curIsl.id) or origin.island.id == curIsl.id
+		if sameIsland and (h.Position - origin.cf.Position).Magnitude > 1.5 then
+			pcall(function() glideTo(groundDest(origin.cf.Position), { speed = AVOID.sellSpeed }) end)
+		end
+	end
 	state.craftBusy = true
 	local wasAuto = state.active
 	if wasAuto then
@@ -5089,16 +5147,24 @@ local function craftRainbow()
 		end
 		pcall(function() require(RS.Controllers:FindFirstChild("UIController")):Close("Craft") end)
 		if made > 0 then
+			task.wait(0.15)
+			pcall(AVOID.dismissGrant, 8)
 			local msg = "已兑换彩虹饵料 x" .. made
 			if stop and not stop:find("^缺少") then msg = msg .. "（" .. stop .. "）" end
 			return true, msg
 		end
 		return false, stop or "缺少材料鱼"
 	end)
+	local msg = tostring(b or a)
+	local keepOrigin = (not ok) or (a == false and (msg == "正在前往莲花岛" or msg:find("未找到兑换 NPC") ~= nil))
+	if origin and not keepOrigin then
+		restoreOrigin()
+		state.craftOrigin = nil
+	end
 	state.craftBusy = false
 	if fishToggle and fishToggle.Value then pcall(startAuto, true) end
 	if not ok then return false, "异常: " .. tostring(a), true end
-	return a == true, tostring(b or a), true
+	return a == true, msg, true
 end
 task.spawn(function()
 	local lastMsg, lastAt = "", 0
