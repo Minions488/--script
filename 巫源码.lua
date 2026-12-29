@@ -1,8 +1,10 @@
---[[ 巫 script · OasisUI 版（优化版 2.6.3）
+--[[ 巫 script · OasisUI 版（优化版 2.7.3）
   界面：OasisUI（https://github.com/Mold53/OasisUI）
   分区：1 环境/Config  2 工具  3 白名单  4 适配层(通知/确认/HUD/Perf)  5 功能注册表
         6 功能模块（全部默认关闭）  7 游戏脚本  8 OasisUI 界面与启动
   新增功能：在「6 功能模块」里写 reg({ id=, name=, desc=, category=, enable=, disable= })，界面会自动生成对应控件。
+  2.7.3：展开/收缩改为窗口由左侧长条形变成主 UI 的平滑过渡（带主题色渐变）；长条改为跟随主题色且降低不透明度，去掉灰色描边；版本补丁。
+  2.7.0：新增趣味功能分类与一批辅助功能；修复状态小球、启动弹窗、画面模糊等问题。
   2.6.3：欢迎页置顶并默认打开（上文字 → 中 Logo → 下更新说明与联系方式）；主题完全跟随 OasisUI；
         9 个主题名汉化；字体下拉修复；独立开窗音/开关音/点击音；「我的」页签（3D 形象 / 我的资料 / 好友）。
 ]]
@@ -22,7 +24,7 @@ env.__WU_UI = nil
 -- ===================== 1. Config =====================
 local RGB = Color3.fromRGB
 local Config = {
-	Name = "巫 script", Version = "2.6.3", UIVersion = "OasisUI", Author = "wu",
+	Name = "巫 script", Version = "2.7.3", UIVersion = "OasisUI", Author = "wu",
 	QQ = "3600136747", Contact = "3600136747", Roblox = "GOTUXT",
 	Key = "by wu",
 	Whitelist = { Enabled = true, UserIds = {}, Names = { "AK91_JB", "9191ccd", "GOTUXT", "magegg207", "jojoak98kj" } },
@@ -32,7 +34,7 @@ local Config = {
 	IntroAnim = {
 		Enabled = true,
 		Title = "巫 script",
-		Subtitle = "by wu · v2.6.3",
+		Subtitle = "by wu · v2.7.3",
 		SoundId = "rbxassetid://1845405968",
 		SoundStart = 0,
 		SoundDuration = 6.0,
@@ -45,15 +47,16 @@ local Config = {
 		g_phone    = "discontinued", -- 造一部手机（黑色：停止维护中）
 		g_kaiju    = "untested",     -- Kaiju Alpha（黄色：未经测试）
 		g_dontstop = "untested",     -- 不要停下（黄色：未经测试）
+		g_power    = "untested",     -- 力量随机生成（黄色：未经测试）
 		-- 其余独立项目默认 "ok"（绿色：正常使用）
 	},
 	Folder = "WuScript",
 	Font = Enum.Font.GothamMedium, FontBold = Enum.Font.GothamBold,
 	UI = { text = 13 },
 	Perf = { interval = 0.5, light = 2 },
-	Categories = { "基础功能", "移动功能", "视觉", "战斗", "自动化", "实用工具", "服务器", "独立项目", "游戏脚本", "其他功能" },
+	Categories = { "基础功能", "移动功能", "视觉", "趣味功能", "战斗", "自动化", "实用工具", "服务器", "独立项目", "游戏脚本", "其他功能" },
 	-- 分类 → Aether 图标（Lucide 名称；库里找不到会自动显示首字母）
-	Icons = { ["基础功能"] = "user", ["移动功能"] = "move", ["视觉"] = "eye", ["战斗"] = "crosshair", ["自动化"] = "bot", ["实用工具"] = "wrench", ["服务器"] = "server", ["独立项目"] = "box", ["游戏脚本"] = "gamepad-2", ["其他功能"] = "layers" },
+	Icons = { ["趣味功能"] = "heart", ["基础功能"] = "user", ["移动功能"] = "move", ["视觉"] = "eye", ["战斗"] = "crosshair", ["自动化"] = "bot", ["实用工具"] = "wrench", ["服务器"] = "server", ["独立项目"] = "box", ["游戏脚本"] = "gamepad-2", ["其他功能"] = "layers" },
 	Notify = { dur = { info = 3, success = 2.5, warn = 4, error = 6 } },
 	Status = { ok = RGB(92, 184, 128), warn = RGB(242, 184, 72), err = RGB(244, 96, 96), dim = RGB(150, 156, 170) },
 }
@@ -144,6 +147,32 @@ local function corner(inst, r) return new("UICorner", { CornerRadius = UDim.new(
 
 -- ===================== 4. 适配层：把"通知 / 确认框 / HUD"接到 Aether =====================
 Settings = { data = { features = {}, lightRender = false } }
+do
+	-- 记住滑块 / 下拉 / 输入等参数；功能的开启状态故意不记，加载后一律是关的
+	local FILE = "WuScript_Prefs.json"
+	local ok, d = pcall(function() return HttpService:JSONDecode(readf(FILE)) end)
+	local prefs = (ok and type(d) == "table") and d or {}
+	prefs.features = type(prefs.features) == "table" and prefs.features or {}
+	prefs.ui = type(prefs.ui) == "table" and prefs.ui or {}
+	Settings.data.features, Settings.ui = prefs.features, prefs.ui
+	local queued = false
+	function Settings.save()
+		if queued then return end
+		queued = true
+		task.delay(0.8, function()
+			queued = false
+			pcall(function() writef(FILE, HttpService:JSONEncode(prefs)) end)
+		end)
+	end
+	function Settings.keep(f, key, value)
+		if f.Category == "战斗" or f.id:match("^fling") or f.id:match("^plr_") or f.id:match("^ext_") then return end
+		local e = Settings.data.features[f.id]
+		if type(e) ~= "table" then e = {} Settings.data.features[f.id] = e end
+		e.config = type(e.config) == "table" and e.config or {}
+		e.config[key] = value
+		Settings.save()
+	end
+end
 
 Notify = { last = nil, dead = false }
 function Notify.push(title, text, level, opts)
@@ -284,7 +313,8 @@ function FMT:SetConfig(key, value)
 		if handled then return end
 	end
 	self.Config[key] = value
-	if self.def.onConfig and self.Enabled then
+	Settings.keep(self, key, value)
+	if self.def.onConfig and (self.Enabled or self.def.alwaysOnConfig) then
 		local ok, err = pcall(self.def.onConfig, self, key, value)
 		if not ok then Notify.push(self.Name, "设置应用失败：" .. tostring(err), "error") end
 	end
@@ -442,7 +472,7 @@ do
 		return r
 	end
 	local function postOff(c)
-		if POST[c.ClassName] and sv.post[c] == nil then
+		if POST[c.ClassName] and sv.post[c] == nil and string.sub(c.Name, 1, 2) ~= "Wu" then
 			local ok, en = pcall(function() return c.Enabled end)
 			if ok and en then
 				sv.post[c] = true
@@ -695,7 +725,7 @@ do
 		id = "resetprops", quiet = true, name = "恢复默认属性", category = "基础功能", kind = "action", actionText = "恢复",
 		enable = function()
 			local n = 0
-			for _, id in ipairs({ "walkspeed", "jumppower", "gravity", "fov", "zoom", "stretch", "physspeed", "highjump" }) do
+			for _, id in ipairs({ "walkspeed", "jumppower", "gravity", "fov", "zoom", "stretch", "physspeed", "multispeed", "highjump" }) do
 				local x = Features.byId[id]
 				if x and x.Enabled then x:Disable(true) n += 1 end
 			end
@@ -722,6 +752,460 @@ do
 					r.AssemblyLinearVelocity = Vector3.new(v.X * 0.1, v.Y, v.Z * 0.1)
 				end
 			end))
+		end,
+	})
+	reg({
+		id = "multispeed", name = "多模式速度", desc = "展开选择各种 Roblox 速度实现方式", category = "移动功能", quick = true,
+		config = {
+			mode = "WalkSpeed（属性改速）",
+			speed = 60,
+			accel = 50,
+			stepScale = 1.0,
+			stopDamp = true,
+			autoGround = false,
+		},
+		settings = {
+			{
+				type = "choice",
+				key = "mode",
+				text = "速度类型",
+				options = {
+					"WalkSpeed（属性改速）",
+					"CFrame（帧位移）",
+					"TranslateBy（模型平移）",
+					"AssemblyLinearVelocity（线速度）",
+					"LinearVelocity（物理约束）",
+					"VectorForce（持续推力）",
+					"ApplyImpulse（冲量推进）",
+					"AlignPosition（平滑对齐）",
+					"TweenService（补间位移）",
+					"BodyVelocity（兼容旧版）",
+					"Humanoid:Move（方向驱动）",
+					"VehicleSeat（载具加速）",
+					"Gravity+Jump（低重力连跳）",
+					"AnimSpeed（动作倍速）",
+				},
+			},
+			{ type = "slider", key = "speed", text = "目标速度", min = 16, max = 500, step = 1 },
+			{ type = "slider", key = "accel", text = "加速度 / 推力", min = 10, max = 200, step = 5 },
+			{ type = "slider", key = "stepScale", text = "步长倍率", min = 0.2, max = 3.0, step = 0.1, suffix = " 倍" },
+			{ type = "toggle", key = "stopDamp", text = "松键急停", default = true },
+			{ type = "toggle", key = "autoGround", text = "仅地面生效", default = false },
+			{
+				type = "button",
+				text = "瞬时冲刺",
+				onClick = function(f)
+					local r, h = rootOf(), humOf()
+					if not r or not h or h.Health <= 0 then
+						Notify.push("多模式速度", "角色未就绪", "warn")
+						return
+					end
+					local cam = WS.CurrentCamera
+					local dir = h.MoveDirection
+					if dir.Magnitude < 0.05 and cam then
+						local look = cam.CFrame.LookVector
+						dir = Vector3.new(look.X, 0, look.Z)
+					end
+					if dir.Magnitude < 0.05 then dir = r.CFrame.LookVector end
+					dir = dir.Unit
+					local power = math.max(40, f.Config.speed * 1.4)
+					local ok = pcall(function()
+						r:ApplyImpulse(dir * (r.AssemblyMass * power))
+					end)
+					if not ok then
+						pcall(function()
+							r.CFrame = r.CFrame + dir * (6 * (f.Config.stepScale or 1))
+						end)
+					end
+				end,
+			},
+			{
+				type = "button",
+				text = "检测当前兼容性",
+				onClick = function()
+					local r = rootOf()
+					local res = {}
+					local function chk(name, fn)
+						local ok = pcall(fn)
+						res[#res + 1] = name .. ":" .. (ok and "✓" or "✗")
+					end
+					chk("LV", function() local o = Instance.new("LinearVelocity"); o:Destroy() end)
+					chk("VF", function() local o = Instance.new("VectorForce"); o:Destroy() end)
+					chk("AP", function() local o = Instance.new("AlignPosition"); o:Destroy() end)
+					chk("BV", function() local o = Instance.new("BodyVelocity"); o:Destroy() end)
+					chk("Imp", function() if not r then error("no root") end; r:ApplyImpulse(Vector3.zero) end)
+					chk("ALV", function() if not r then error("no root") end; local _ = r.AssemblyLinearVelocity end)
+					chk("Tw", function() if not TweenService then error("no tw") end end)
+					chk("VS", function() local o = Instance.new("VehicleSeat"); o:Destroy() end)
+					Notify.push("速度兼容性", table.concat(res, "  "), "info", { duration = 6 })
+				end,
+			},
+		},
+		enable = function(f)
+			f._ms = {
+				att = nil,
+				lv = nil,
+				vf = nil,
+				ap = nil,
+				bv = nil,
+				tween = nil,
+				origWS = nil,
+				origGrav = nil,
+				seat = nil,
+				origSeat = nil,
+				lastMode = nil,
+				warned = {},
+				tweenT = 0,
+				lastRoot = nil,
+			}
+			local st = f._ms
+
+			local function warnOnce(key, msg)
+				if st.warned[key] then return end
+				st.warned[key] = true
+				Notify.push("多模式速度", msg, "warn")
+			end
+
+			local function destroyInst(k)
+				local o = st[k]
+				if o then
+					pcall(function() o:Destroy() end)
+					st[k] = nil
+				end
+			end
+
+			local function cancelTween()
+				if st.tween then
+					pcall(function() st.tween:Cancel() end)
+					st.tween = nil
+				end
+			end
+
+			local function restoreProps()
+				local h = humOf()
+				if st.origWS ~= nil and h then
+					pcall(function() h.WalkSpeed = st.origWS end)
+					st.origWS = nil
+				end
+				if st.origGrav ~= nil then
+					pcall(function() WS.Gravity = st.origGrav end)
+					st.origGrav = nil
+				end
+				if st.seat and st.origSeat then
+					pcall(function()
+						if st.seat.Parent then
+							st.seat.MaxSpeed = st.origSeat[1]
+							st.seat.Torque = st.origSeat[2]
+						end
+					end)
+					st.seat = nil
+					st.origSeat = nil
+				end
+				local anim = h and h:FindFirstChildOfClass("Animator")
+				if anim then
+					pcall(function()
+						for _, tr in ipairs(anim:GetPlayingAnimationTracks()) do
+							if tr:GetAttribute("WuOrigSpeed") ~= nil then
+								tr:AdjustSpeed(tr:GetAttribute("WuOrigSpeed"))
+								tr:SetAttribute("WuOrigSpeed", nil)
+							end
+						end
+					end)
+				end
+			end
+
+			local function cleanupMode(keepProps)
+				cancelTween()
+				destroyInst("lv")
+				destroyInst("vf")
+				destroyInst("ap")
+				destroyInst("bv")
+				destroyInst("att")
+				if not keepProps then restoreProps() end
+			end
+
+			local function ensureAtt(r)
+				if st.att and st.att.Parent == r then return st.att end
+				destroyInst("att")
+				local ok, att = pcall(function()
+					return new("Attachment", { Name = "WuMS_Att" }, r)
+				end)
+				if ok and att then
+					st.att = att
+					return att
+				end
+				return nil
+			end
+
+			f._msCleanup = cleanupMode
+
+			f.maid:Give(function()
+				cleanupMode(false)
+			end)
+
+			f.maid:Give(RunService.Heartbeat:Connect(function(dt)
+				local c, r, h = charOf(), rootOf(), humOf()
+				if not c or not r or not h or h.Health <= 0 then return end
+
+				local mode = tostring(f.Config.mode or "WalkSpeed（属性改速）")
+				if st.lastRoot ~= r then
+					cleanupMode(false)
+					st.lastRoot = r
+				end
+				if st.lastMode ~= mode then
+					cleanupMode(false)
+					st.lastMode = mode
+				end
+
+				local spd = clamp(tonumber(f.Config.speed) or 60, 16, 500)
+				local accel = clamp(tonumber(f.Config.accel) or 50, 10, 200)
+				local scale = clamp(tonumber(f.Config.stepScale) or 1.0, 0.2, 3.0)
+				local stopDamp = f.Config.stopDamp ~= false
+				local md = h.MoveDirection
+				local moving = md.Magnitude > 0.05
+				local dir = moving and md.Unit or Vector3.zero
+
+				if f.Config.autoGround and h.FloorMaterial == Enum.Material.Air and not mode:find("VehicleSeat") and not mode:find("Gravity") and not mode:find("AnimSpeed") then
+					return
+				end
+
+				if mode:find("^WalkSpeed") then
+					if st.origWS == nil then st.origWS = h.WalkSpeed end
+					if h.WalkSpeed ~= spd then h.WalkSpeed = spd end
+
+				elseif mode:find("^CFrame") then
+					if moving then
+						r.CFrame = r.CFrame + dir * (spd * dt * scale)
+					elseif stopDamp then
+						local v = r.AssemblyLinearVelocity
+						r.AssemblyLinearVelocity = Vector3.new(v.X * 0.2, v.Y, v.Z * 0.2)
+					end
+
+				elseif mode:find("^TranslateBy") then
+					if moving then
+						local ok = pcall(function()
+							c:TranslateBy(dir * (spd * dt * scale))
+						end)
+						if not ok then warnOnce("tb", "当前环境不支持 TranslateBy") end
+					end
+
+				elseif mode:find("^AssemblyLinearVelocity") then
+					local v = r.AssemblyLinearVelocity
+					if moving then
+						r.AssemblyLinearVelocity = Vector3.new(dir.X * spd, v.Y, dir.Z * spd)
+					elseif stopDamp then
+						r.AssemblyLinearVelocity = Vector3.new(v.X * 0.15, v.Y, v.Z * 0.15)
+					end
+
+				elseif mode:find("^LinearVelocity") then
+					local att = ensureAtt(r)
+					if not att then warnOnce("att", "创建 Attachment 失败") return end
+					if not st.lv or st.lv.Parent ~= r then
+						destroyInst("lv")
+						local ok, lv = pcall(function()
+							local o = Instance.new("LinearVelocity")
+							o.Name = "WuMS_LV"
+							o.Attachment0 = att
+							o.RelativeTo = Enum.ActuatorRelativeTo.World
+							pcall(function()
+								o.ForceLimitMode = Enum.ForceLimitMode.PerAxis
+								o.MaxAxesForce = Vector3.new(1e5 * (accel / 50), 0, 1e5 * (accel / 50))
+							end)
+							o.VectorVelocity = Vector3.zero
+							o.Parent = r
+							return o
+						end)
+						if ok and lv then st.lv = lv else warnOnce("lv", "当前环境不支持 LinearVelocity") return end
+					end
+					local force = math.max(5000, r.AssemblyMass * accel * 40)
+					pcall(function()
+						st.lv.MaxAxesForce = Vector3.new(force, 0, force)
+					end)
+					if moving then
+						st.lv.Enabled = true
+						st.lv.VectorVelocity = Vector3.new(dir.X * spd, 0, dir.Z * spd)
+					else
+						st.lv.VectorVelocity = Vector3.zero
+						st.lv.Enabled = stopDamp
+					end
+
+				elseif mode:find("^VectorForce") then
+					local att = ensureAtt(r)
+					if not att then warnOnce("att", "创建 Attachment 失败") return end
+					if not st.vf or st.vf.Parent ~= r then
+						destroyInst("vf")
+						local ok, vf = pcall(function()
+							local o = Instance.new("VectorForce")
+							o.Name = "WuMS_VF"
+							o.Attachment0 = att
+							o.RelativeTo = Enum.ActuatorRelativeTo.World
+							o.ApplyAtCenterOfMass = true
+							o.Force = Vector3.zero
+							o.Parent = r
+							return o
+						end)
+						if ok and vf then st.vf = vf else warnOnce("vf", "当前环境不支持 VectorForce") return end
+					end
+					local v = r.AssemblyLinearVelocity
+					local flatV = Vector3.new(v.X, 0, v.Z)
+					if moving and flatV.Magnitude < spd then
+						local deficit = math.max(0, spd - flatV.Magnitude)
+						st.vf.Force = dir * (r.AssemblyMass * math.min(accel * 6, deficit * 14))
+					elseif not moving and stopDamp and flatV.Magnitude > 1 then
+						st.vf.Force = -flatV.Unit * (r.AssemblyMass * accel * 4)
+					else
+						st.vf.Force = Vector3.zero
+					end
+
+				elseif mode:find("^ApplyImpulse") then
+					local v = r.AssemblyLinearVelocity
+					local flatV = Vector3.new(v.X, 0, v.Z)
+					if moving then
+						local target = dir * spd
+						local dv = target - flatV
+						local maxStep = accel * dt * 8
+						if dv.Magnitude > maxStep then dv = dv.Unit * maxStep end
+						local ok = pcall(function()
+							r:ApplyImpulse(dv * r.AssemblyMass)
+						end)
+						if not ok then warnOnce("imp", "当前环境不支持 ApplyImpulse") end
+					elseif stopDamp and flatV.Magnitude > 1 then
+						pcall(function()
+							r:ApplyImpulse((-flatV * 0.4) * r.AssemblyMass)
+						end)
+					end
+
+				elseif mode:find("^AlignPosition") then
+					local att = ensureAtt(r)
+					if not att then warnOnce("att", "创建 Attachment 失败") return end
+					if not st.ap or st.ap.Parent ~= r then
+						destroyInst("ap")
+						local ok, ap = pcall(function()
+							local o = Instance.new("AlignPosition")
+							o.Name = "WuMS_AP"
+							o.Mode = Enum.PositionAlignmentMode.OneAttachment
+							o.Attachment0 = att
+							o.ApplyAtCenterOfMass = true
+							o.MaxForce = 1e6
+							o.Responsiveness = 40
+							o.MaxVelocity = spd
+							o.Parent = r
+							return o
+						end)
+						if ok and ap then st.ap = ap else warnOnce("ap", "当前环境不支持 AlignPosition") return end
+					end
+					st.ap.MaxVelocity = spd
+					st.ap.Responsiveness = clamp(accel, 10, 200)
+					if moving then
+						st.ap.Enabled = true
+						st.ap.Position = r.Position + dir * math.max(2, spd * dt * 3 * scale)
+					else
+						st.ap.Enabled = false
+					end
+
+				elseif mode:find("^TweenService") then
+					if moving then
+						st.tweenT += dt
+						if st.tweenT >= 0.06 then
+							st.tweenT = 0
+							cancelTween()
+							local dist = spd * 0.08 * scale
+							local goal = r.CFrame + dir * dist
+							local ok, tw = pcall(function()
+								return TweenService:Create(r, TweenInfo.new(0.08, Enum.EasingStyle.Linear), { CFrame = goal })
+							end)
+							if ok and tw then
+								st.tween = tw
+								tw:Play()
+							else
+								warnOnce("tw", "当前环境不支持 TweenService")
+							end
+						end
+					else
+						cancelTween()
+					end
+
+				elseif mode:find("^BodyVelocity") then
+					if not st.bv or st.bv.Parent ~= r then
+						destroyInst("bv")
+						local ok, bv = pcall(function()
+							local o = Instance.new("BodyVelocity")
+							o.Name = "WuMS_BV"
+							o.MaxForce = Vector3.new(1e5, 0, 1e5)
+							o.P = 5000
+							o.Velocity = Vector3.zero
+							o.Parent = r
+							return o
+						end)
+						if ok and bv then st.bv = bv else warnOnce("bv", "当前环境不支持 BodyVelocity") return end
+					end
+					local force = math.max(5000, r.AssemblyMass * accel * 40)
+					st.bv.MaxForce = Vector3.new(force, 0, force)
+					if moving then
+						st.bv.Velocity = Vector3.new(dir.X * spd, 0, dir.Z * spd)
+					elseif stopDamp then
+						st.bv.Velocity = Vector3.zero
+					else
+						st.bv.MaxForce = Vector3.zero
+					end
+
+				elseif mode:find("^Humanoid:Move") then
+					if st.origWS == nil then st.origWS = h.WalkSpeed end
+					if h.WalkSpeed ~= spd then h.WalkSpeed = spd end
+					if moving then
+						pcall(function() h:Move(dir * scale, false) end)
+					end
+
+				elseif mode:find("^VehicleSeat") then
+					local seat = h.SeatPart
+					if seat and seat:IsA("VehicleSeat") then
+						if st.seat ~= seat then
+							if st.seat and st.origSeat and st.seat.Parent then
+								pcall(function()
+									st.seat.MaxSpeed = st.origSeat[1]
+									st.seat.Torque = st.origSeat[2]
+								end)
+							end
+							st.seat = seat
+							st.origSeat = { seat.MaxSpeed, seat.Torque }
+						end
+						pcall(function()
+							seat.MaxSpeed = spd
+							seat.Torque = math.max(st.origSeat[2] or 10, accel)
+						end)
+					end
+
+				elseif mode:find("^Gravity%+Jump") then
+					if st.origGrav == nil then st.origGrav = WS.Gravity end
+					if st.origWS == nil then st.origWS = h.WalkSpeed end
+					local targetGrav = clamp(196.2 / math.max(1, scale * 1.4), 30, 196.2)
+					if math.abs(WS.Gravity - targetGrav) > 0.5 then WS.Gravity = targetGrav end
+					if h.WalkSpeed ~= spd then h.WalkSpeed = spd end
+
+				elseif mode:find("^AnimSpeed") then
+					local anim = h:FindFirstChildOfClass("Animator")
+					if anim then
+						local mult = clamp(scale * (spd / 16) * 0.5, 0.2, 5.0)
+						pcall(function()
+							for _, tr in ipairs(anim:GetPlayingAnimationTracks()) do
+								if tr:GetAttribute("WuOrigSpeed") == nil then
+									tr:SetAttribute("WuOrigSpeed", tr.Speed)
+								end
+								tr:AdjustSpeed(mult)
+							end
+						end)
+					end
+				end
+			end))
+		end,
+		disable = function(f)
+			if f._msCleanup then f._msCleanup(false) end
+		end,
+		onConfig = function(f, k)
+			if k == "mode" and f._msCleanup then
+				f._msCleanup(false)
+				if f._ms then f._ms.warned = {} end
+			end
 		end,
 	})
 	reg({
@@ -897,6 +1381,8 @@ do
 	reg({
 		id = "fullbright", name = "全亮", category = "视觉", quick = true,
 		enable = function(f)
+			local dt = Features.byId.daytime
+			if dt and dt.Enabled then dt:Disable(true) end
 			local keys = { "Brightness", "ClockTime", "FogEnd", "GlobalShadows", "OutdoorAmbient" }
 			lightBackup(f, keys)
 			local function apply()
@@ -925,7 +1411,7 @@ do
 		enable = function()
 			local n = 0
 			for _, e in ipairs(Lighting:GetChildren()) do
-				if e.Name ~= "WuUIBlur" and (e:IsA("BlurEffect") or e:IsA("BloomEffect") or e:IsA("ColorCorrectionEffect") or e:IsA("SunRaysEffect") or e:IsA("DepthOfFieldEffect")) then
+				if string.sub(e.Name, 1, 2) ~= "Wu" and (e:IsA("BlurEffect") or e:IsA("BloomEffect") or e:IsA("ColorCorrectionEffect") or e:IsA("SunRaysEffect") or e:IsA("DepthOfFieldEffect")) then
 					e:Destroy()
 					n += 1
 				end
@@ -1146,7 +1632,11 @@ do
 				local n = #Players:GetPlayers()
 				if n >= f.Config.limit then leave("当前人数 " .. n .. " ≥ " .. f.Config.limit .. "，正在离开") end
 			end
-			chk()
+			local now = #Players:GetPlayers()
+			if now >= f.Config.limit then
+				UI.Confirm("人数达标时离开", "当前已有 " .. now .. " 人，达到上限 " .. f.Config.limit .. "。现在就离开吗？（取消则下次有人进来时离开）",
+					function() if f.Enabled then chk() end end, { yes = "离开" })
+			end
 			f.maid:Give(Players.PlayerAdded:Connect(function() task.wait(0.15) chk() end))
 		end,
 	})
@@ -1191,6 +1681,724 @@ do
 			local id = tonumber((tostring(f.Config.placeId):gsub("%s+", "")))
 			if not id or id <= 0 then error("请先填写有效的 PlaceId") end
 			game:GetService("TeleportService"):Teleport(id, me)
+		end,
+	})
+end
+
+-- ---------- 2.7.0 新增：趣味功能 / 辅助功能（全部默认关闭，本脚本自写，不引入外部脚本） ----------
+do
+	local function hudPill(f, w, pos, anchor)
+		local lbl = new("TextLabel", {
+			Name = "WuHUD_" .. f.id, BorderSizePixel = 0, Size = UDim2.fromOffset(w, 22), Position = pos, AnchorPoint = anchor or Vector2.new(0, 0),
+			BackgroundColor3 = RGB(20, 22, 28), BackgroundTransparency = 0.3, TextColor3 = RGB(238, 240, 246),
+			Font = Config.FontBold, TextSize = Config.UI.text, Text = "", ZIndex = 500,
+		}, UI.ensureRoot())
+		corner(lbl, 6)
+		f.maid:Give(lbl)
+		return lbl
+	end
+	local function hudButton(f, text, w, h, pos)
+		local b = new("TextButton", {
+			Name = "WuHUD_" .. f.id, BorderSizePixel = 0, Size = UDim2.fromOffset(w, h), Position = pos,
+			BackgroundColor3 = RGB(20, 22, 28), BackgroundTransparency = 0.3, TextColor3 = RGB(238, 240, 246),
+			Font = Config.FontBold, TextSize = 14, Text = text, ZIndex = 500, AutoButtonColor = true,
+		}, UI.ensureRoot())
+		corner(b, 10)
+		new("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.72, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, b)
+		f.maid:Give(b)
+		return b
+	end
+
+	-- ===== 趣味功能 =====
+	local EMOTES = {
+		["跳舞 1"] = { R15 = 507771019, R6 = 182435998 },
+		["跳舞 2"] = { R15 = 507776043, R6 = 182436842 },
+		["跳舞 3"] = { R15 = 507777268, R6 = 182436935 },
+		["挥手"] = { R15 = 507770239, R6 = 128777973 },
+		["指向"] = { R15 = 507770453, R6 = 128853357 },
+		["欢呼"] = { R15 = 507770677, R6 = 129423030 },
+		["大笑"] = { R15 = 507770818, R6 = 129423131 },
+	}
+	local function stopTrack(f)
+		local t = f.track
+		f.track = nil
+		if t then
+			pcall(function() t:Stop(0.2) end)
+			pcall(function() t:Destroy() end)
+		end
+	end
+	local function playEmote(f, char)
+		local c = char or charOf()
+		local h = c and (c:FindFirstChildOfClass("Humanoid") or c:WaitForChild("Humanoid", 3))
+		if not h then error("角色还没加载好", 0) end
+		local id
+		if f.Config.anim == "自定义" then
+			id = tonumber((tostring(f.Config.custom):match("%d+")))
+			if not id then error("请先填写自定义动画 ID", 0) end
+		else
+			local set = EMOTES[f.Config.anim] or EMOTES["跳舞 1"]
+			id = (h.RigType == Enum.HumanoidRigType.R6) and set.R6 or set.R15
+		end
+		stopTrack(f)
+		local animator = h:FindFirstChildOfClass("Animator") or h
+		local anim = new("Animation", { AnimationId = "rbxassetid://" .. tostring(id) })
+		local track = animator:LoadAnimation(anim)
+		track.Priority = Enum.AnimationPriority.Action
+		track.Looped = true
+		track:Play(0.2)
+		track:AdjustSpeed(f.Config.speed)
+		f.track = track
+	end
+	reg({
+		id = "emote", name = "表情动作", category = "趣味功能", desc = "循环播放舞蹈或表情动作",
+		config = { anim = "跳舞 1", speed = 1, custom = "" },
+		settings = {
+			{ type = "choice", key = "anim", text = "动作", options = { "跳舞 1", "跳舞 2", "跳舞 3", "挥手", "指向", "欢呼", "大笑", "自定义" } },
+			{ type = "slider", key = "speed", text = "播放速度", min = 0.2, max = 3, step = 0.1, suffix = " 倍" },
+			{ type = "input", key = "custom", text = "自定义动画 ID", placeholder = "数字" },
+		},
+		enable = function(f)
+			playEmote(f)
+			f.maid:Give(me.CharacterAdded:Connect(function(c)
+				task.wait(0.6)
+				if f.Enabled then pcall(playEmote, f, c) end
+			end))
+		end,
+		disable = stopTrack,
+		onConfig = function(f, k)
+			if k == "speed" then
+				if f.track then f.track:AdjustSpeed(f.Config.speed) end
+			else
+				playEmote(f)
+			end
+		end,
+	})
+	reg({
+		id = "sit", quiet = true, name = "坐下 / 起立", category = "趣味功能", kind = "action", actionText = "切换",
+		enable = function()
+			local h = humOf()
+			if not h then error("角色还没加载好", 0) end
+			h.Sit = not h.Sit
+		end,
+	})
+
+	local function rainbow()
+		local kp = {}
+		for i = 0, 6 do kp[#kp + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV((i / 6) % 1, 0.75, 1)) end
+		return ColorSequence.new(kp)
+	end
+	reg({
+		id = "trail", name = "彩虹拖尾", category = "趣味功能", desc = "走动时身后带彩色尾迹（仅自己可见）",
+		config = { life = 0.8, width = 2 },
+		settings = {
+			{ type = "slider", key = "life", text = "持续时间", min = 0.2, max = 3, step = 0.1, suffix = " 秒" },
+			{ type = "slider", key = "width", text = "宽度", min = 0.5, max = 4, step = 0.5 },
+		},
+		enable = function(f)
+			local parts = {}
+			local function clear()
+				for _, o in ipairs(parts) do pcall(function() o:Destroy() end) end
+				parts = {}
+			end
+			local function build()
+				clear()
+				local r = rootOf()
+				if not r then return end
+				local a0 = new("Attachment", { Name = "WuTrailTop", Position = Vector3.new(0, f.Config.width / 2, 0) }, r)
+				local a1 = new("Attachment", { Name = "WuTrailBottom", Position = Vector3.new(0, -f.Config.width / 2, 0) }, r)
+				local trail = new("Trail", {
+					Name = "WuTrail", Attachment0 = a0, Attachment1 = a1, Lifetime = f.Config.life, Color = rainbow(),
+					Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.1), NumberSequenceKeypoint.new(1, 1) }),
+					LightEmission = 0.6, FaceCamera = true,
+				}, r)
+				parts = { trail, a0, a1 }
+			end
+			f.rebuild = build
+			f.maid:Give(clear)
+			onChar(f, function(c)
+				c:WaitForChild("HumanoidRootPart", 3)
+				build()
+			end)
+		end,
+		disable = function(f) f.rebuild = nil end,
+		onConfig = function(f) if f.rebuild then f.rebuild() end end,
+	})
+
+	local AURA = {
+		["蓝"] = RGB(80, 160, 255), ["紫"] = RGB(170, 110, 255), ["金"] = RGB(255, 200, 70),
+		["红"] = RGB(255, 80, 90), ["绿"] = RGB(90, 230, 140), ["白"] = RGB(255, 255, 255),
+	}
+	reg({
+		id = "aura", name = "角色光效", category = "趣味功能", desc = "给自己加描边和光晕（仅自己可见）",
+		config = { color = "彩虹", range = 12 },
+		settings = {
+			{ type = "choice", key = "color", text = "颜色", options = { "彩虹", "蓝", "紫", "金", "红", "绿", "白" } },
+			{ type = "slider", key = "range", text = "光照范围", min = 4, max = 40, step = 1 },
+		},
+		enable = function(f)
+			local light, hl
+			local function clear()
+				if light then pcall(function() light:Destroy() end) light = nil end
+				if hl then pcall(function() hl:Destroy() end) hl = nil end
+			end
+			local function paint()
+				local c = AURA[f.Config.color] or Color3.fromHSV((os.clock() * 0.15) % 1, 0.7, 1)
+				if light then light.Color = c light.Range = f.Config.range end
+				if hl then hl.OutlineColor = c end
+			end
+			local function build()
+				clear()
+				local c, r = charOf(), rootOf()
+				if not c or not r then return end
+				light = new("PointLight", { Name = "WuAuraLight", Brightness = 2 }, r)
+				hl = new("Highlight", { Name = "WuAuraOutline", Adornee = c, FillTransparency = 1, OutlineTransparency = 0.15, DepthMode = Enum.HighlightDepthMode.Occluded }, c)
+				paint()
+			end
+			f.paint = paint
+			f.maid:Give(clear)
+			onChar(f, function(c)
+				c:WaitForChild("HumanoidRootPart", 3)
+				build()
+			end)
+			local acc = 0
+			f.maid:Give(RunService.Heartbeat:Connect(function(dt)
+				acc += dt
+				if acc < 0.08 or f.Config.color ~= "彩虹" then return end
+				acc = 0
+				paint()
+			end))
+		end,
+		disable = function(f) f.paint = nil end,
+		onConfig = function(f) if f.paint then f.paint() end end,
+	})
+
+	local FILTERS = {
+		["暖色"] = { tint = RGB(255, 226, 196), sat = 0.1, con = 0.05, bri = 0 },
+		["冷色"] = { tint = RGB(204, 224, 255), sat = 0.05, con = 0.05, bri = 0 },
+		["黑白"] = { tint = RGB(255, 255, 255), sat = -1, con = 0.1, bri = 0 },
+		["复古"] = { tint = RGB(240, 216, 174), sat = -0.35, con = 0.08, bri = 0 },
+		["电影"] = { tint = RGB(224, 236, 236), sat = -0.15, con = 0.2, bri = -0.02 },
+		["鲜艳"] = { tint = RGB(255, 255, 255), sat = 0.45, con = 0.1, bri = 0 },
+	}
+	reg({
+		id = "filter", name = "画面滤镜", category = "趣味功能", desc = "给画面换个色调（仅自己可见）",
+		config = { style = "暖色", strength = 100 },
+		settings = {
+			{ type = "choice", key = "style", text = "风格", options = { "暖色", "冷色", "黑白", "复古", "电影", "鲜艳" } },
+			{ type = "slider", key = "strength", text = "强度", min = 10, max = 100, step = 5, suffix = "%" },
+		},
+		enable = function(f)
+			local e = new("ColorCorrectionEffect", { Name = "WuFilter" }, Lighting)
+			f.maid:Give(e)
+			local function apply()
+				local p = FILTERS[f.Config.style] or FILTERS["暖色"]
+				local s = f.Config.strength / 100
+				e.TintColor = Color3.new(1, 1, 1):Lerp(p.tint, s)
+				e.Saturation = p.sat * s
+				e.Contrast = p.con * s
+				e.Brightness = p.bri * s
+			end
+			f.apply = apply
+			apply()
+		end,
+		disable = function(f) f.apply = nil end,
+		onConfig = function(f) if f.apply then f.apply() end end,
+	})
+
+	reg({
+		id = "daytime", name = "时间调节", category = "趣味功能", desc = "锁定白天、黄昏或夜晚（仅自己可见）",
+		config = { hour = 17.5 },
+		settings = { { type = "slider", key = "hour", text = "几点", min = 0, max = 23.5, step = 0.5 } },
+		enable = function(f)
+			-- 「全亮」也会改时间，两个一起开会来回抢
+			local fb = Features.byId.fullbright
+			if fb and fb.Enabled then
+				fb:Disable(true)
+				Notify.push("时间调节", "已先关闭「全亮」，避免互相冲突", "info")
+			end
+			f.orig = Lighting.ClockTime
+			local function apply()
+				if math.abs((Lighting.ClockTime or 0) - f.Config.hour) > 0.01 then Lighting.ClockTime = f.Config.hour end
+			end
+			apply()
+			f.maid:Give(RunService.Heartbeat:Connect(apply))
+		end,
+		disable = function(f) if f.orig then Lighting.ClockTime = f.orig end end,
+	})
+
+	reg({
+		id = "music", name = "本地音乐", category = "趣味功能", desc = "按音频 ID 播放（仅自己能听到）",
+		config = { id = "", volume = 0.5, loop = true },
+		settings = {
+			{ type = "input", key = "id", text = "音频 ID", placeholder = "数字" },
+			{ type = "slider", key = "volume", text = "音量", min = 0, max = 2, step = 0.1 },
+			{ type = "toggle", key = "loop", text = "循环播放" },
+		},
+		enable = function(f)
+			local id = tostring(f.Config.id):match("%d+")
+			if not id then error("请先在设置里填写音频 ID", 0) end
+			local snd = new("Sound", { Name = "WuMusic", SoundId = "rbxassetid://" .. id, Volume = f.Config.volume, Looped = f.Config.loop }, game:GetService("SoundService"))
+			f.snd = snd
+			f.maid:Give(snd)
+			f.maid:Give(snd.Ended:Connect(function() if not f.Config.loop then f:Disable(true) end end))
+			snd:Play()
+			f.maid:Give(task.delay(6, function()
+				if f.snd == snd and not snd.IsLoaded then Notify.push("本地音乐", "这个音频加载不出来（可能是私有音频）", "warn") end
+			end))
+		end,
+		disable = function(f) f.snd = nil end,
+		onConfig = function(f, k)
+			local snd = f.snd
+			if not snd then return end
+			if k == "volume" then
+				snd.Volume = f.Config.volume
+			elseif k == "loop" then
+				snd.Looped = f.Config.loop
+			elseif k == "id" then
+				local id = tostring(f.Config.id):match("%d+")
+				if not id then error("音频 ID 无效", 0) end
+				snd:Stop()
+				snd.SoundId = "rbxassetid://" .. id
+				snd:Play()
+			end
+		end,
+	})
+
+	reg({
+		id = "keyhud", name = "按键与点击显示", category = "趣味功能", desc = "屏幕左上显示方向键、跳跃和每秒点击数",
+		enable = function(f)
+			local box = new("Frame", { Name = "WuHUD_keyhud", BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.fromOffset(100, 110), Position = UDim2.new(0, 10, 0, 64) }, UI.ensureRoot())
+			f.maid:Give(box)
+			local function cell(text, x, y, w, h)
+				local l = new("TextLabel", {
+					Text = text, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), BorderSizePixel = 0,
+					BackgroundColor3 = RGB(20, 22, 28), BackgroundTransparency = 0.35, TextColor3 = RGB(238, 240, 246),
+					Font = Config.FontBold, TextSize = 13, ZIndex = 500,
+				}, box)
+				corner(l, 6)
+				return l
+			end
+			local keys = {
+				W = cell("W", 34, 0, 32, 32), A = cell("A", 0, 34, 32, 32), S = cell("S", 34, 34, 32, 32), D = cell("D", 68, 34, 32, 32),
+				J = cell("跳", 0, 68, 100, 18),
+			}
+			local cpsLabel = cell("CPS 0", 0, 90, 100, 18)
+			local state = {}
+			local function set(name, on)
+				if state[name] == on then return end
+				state[name] = on
+				keys[name].BackgroundColor3 = on and RGB(90, 160, 255) or RGB(20, 22, 28)
+				keys[name].BackgroundTransparency = on and 0.05 or 0.35
+			end
+			local clicks, shown = {}, 0
+			f.maid:Give(UIS.InputBegan:Connect(function(i)
+				local t = i.UserInputType
+				if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then clicks[#clicks + 1] = os.clock() end
+			end))
+			f.maid:Give(RunService.Heartbeat:Connect(function()
+				local h, cam = humOf(), WS.CurrentCamera
+				local fwd, side = 0, 0
+				if h and cam then
+					local md, look, right = h.MoveDirection, cam.CFrame.LookVector, cam.CFrame.RightVector
+					local flat = Vector3.new(look.X, 0, look.Z)
+					local flatRight = Vector3.new(right.X, 0, right.Z)
+					if md and md.Magnitude > 0.1 and flat.Magnitude > 0.01 and flatRight.Magnitude > 0.01 then
+						fwd = md:Dot(flat.Unit)
+						side = md:Dot(flatRight.Unit)
+					end
+				end
+				set("W", UIS:IsKeyDown(Enum.KeyCode.W) or fwd > 0.38)
+				set("S", UIS:IsKeyDown(Enum.KeyCode.S) or fwd < -0.38)
+				set("D", UIS:IsKeyDown(Enum.KeyCode.D) or side > 0.38)
+				set("A", UIS:IsKeyDown(Enum.KeyCode.A) or side < -0.38)
+				set("J", UIS:IsKeyDown(Enum.KeyCode.Space) or (h ~= nil and h.Jump == true))
+				local now = os.clock()
+				while clicks[1] and now - clicks[1] > 1 do table.remove(clicks, 1) end
+				if shown ~= #clicks then
+					shown = #clicks
+					cpsLabel.Text = "CPS " .. shown
+				end
+			end))
+		end,
+	})
+
+	-- ===== 移动辅助 =====
+	reg({
+		id = "shiftlock", name = "手机 Shift Lock", category = "移动功能", desc = "跳跃键上方多一个按钮，点一下角色跟着镜头转",
+		config = { offset = 1.75 },
+		settings = { { type = "slider", key = "offset", text = "镜头右移", min = 0, max = 3, step = 0.25 } },
+		enable = function(f)
+			local locked = false
+			local b = hudButton(f, "锁定", 52, 40, UDim2.new(1, -96, 1, -168))
+			local function release()
+				local h = humOf()
+				if h then h.AutoRotate = true h.CameraOffset = Vector3.new(0, 0, 0) end
+			end
+			f.maid:Give(b.Activated:Connect(function()
+				locked = not locked
+				b.Text = locked and "解锁" or "锁定"
+				b.BackgroundColor3 = locked and RGB(90, 160, 255) or RGB(20, 22, 28)
+				if not locked then release() end
+			end))
+			RunService:BindToRenderStep("WuScript_ShiftLock", Enum.RenderPriority.Camera.Value + 2, function()
+				if not locked then return end
+				local h, r, cam = humOf(), rootOf(), WS.CurrentCamera
+				if not h or not r or not cam or h.Health <= 0 or h.Sit then return end
+				h.AutoRotate = false
+				h.CameraOffset = Vector3.new(f.Config.offset, 0, 0)
+				local look = cam.CFrame.LookVector
+				local flat = Vector3.new(look.X, 0, look.Z)
+				if flat.Magnitude > 0.05 then r.CFrame = CFrame.lookAt(r.Position, r.Position + flat.Unit) end
+			end)
+			f.maid:Give(function()
+				pcall(function() RunService:UnbindFromRenderStep("WuScript_ShiftLock") end)
+				release()
+			end)
+		end,
+	})
+
+	reg({
+		id = "antivoid", name = "防虚空", category = "移动功能", desc = "掉出地图时拉回上一个落脚点",
+		config = { drop = 250 },
+		settings = { { type = "slider", key = "drop", text = "下落多少格拉回", min = 150, max = 1000, step = 25 } },
+		enable = function(f)
+			local safe, prev, acc = nil, nil, 0
+			f.maid:Give(me.CharacterAdded:Connect(function() safe, prev = nil, nil end))
+			f.maid:Give(RunService.Heartbeat:Connect(function(dt)
+				acc += dt
+				if acc < 0.1 then return end
+				acc = 0
+				local r, h = rootOf(), humOf()
+				if not r or not h or h.Health <= 0 then safe, prev = nil, nil return end
+				local pos, vel = r.Position, r.AssemblyLinearVelocity
+				-- 瞬移（传送/重生）不算下落
+				if prev and (pos - prev).Magnitude > 120 and math.abs(vel.Y) < 150 then safe = nil end
+				prev = pos
+				local fly = Features.byId.fly
+				if fly and fly.Enabled then safe = nil return end
+				if h.FloorMaterial ~= Enum.Material.Air and math.abs(vel.Y) < 2 then safe = r.CFrame return end
+				if safe and (pos.Y < safe.Position.Y - f.Config.drop or pos.Y < (WS.FallenPartsDestroyHeight or -500) + 60) then
+					r.AssemblyLinearVelocity = Vector3.zero
+					r.CFrame = safe + Vector3.new(0, 4, 0)
+					prev = safe.Position
+					Notify.push("防虚空", "已拉回上一个落脚点", "info")
+				end
+			end))
+		end,
+	})
+
+	-- ===== 实用工具 =====
+	reg({
+		id = "coords", name = "坐标与速度显示", category = "实用工具", desc = "屏幕顶部显示坐标和移动速度",
+		settings = { { type = "button", text = "复制当前坐标", onClick = function()
+			local r = rootOf()
+			if not r then Notify.push("复制坐标", "角色还没加载好", "warn") return end
+			local s = string.format("%.0f, %.0f, %.0f", r.Position.X, r.Position.Y, r.Position.Z)
+			Notify.push("复制坐标", copyText(s) and ("已复制：" .. s) or s, "success")
+		end } },
+		enable = function(f)
+			local lbl = hudPill(f, 250, UDim2.new(0.5, 0, 0, 8), Vector2.new(0.5, 0))
+			local acc = 0.1
+			f.maid:Give(RunService.Heartbeat:Connect(function(dt)
+				acc += dt
+				if acc < 0.1 then return end
+				acc = 0
+				local r = rootOf()
+				if not r then lbl.Text = "—" return end
+				local p, v = r.Position, r.AssemblyLinearVelocity
+				lbl.Text = string.format("X %.0f  Y %.0f  Z %.0f · %.0f 格/秒", p.X, p.Y, p.Z, Vector3.new(v.X, 0, v.Z).Magnitude)
+			end))
+		end,
+	})
+
+	local WP_FILE = "WuScript_Waypoints.json"
+	local wpData
+	local function wpList()
+		if not wpData then
+			wpData = {}
+			local raw = readf(WP_FILE)
+			if raw then
+				local ok, d = pcall(function() return HttpService:JSONDecode(raw) end)
+				if ok and type(d) == "table" then wpData = d end
+			end
+		end
+		local k = tostring(game.PlaceId)
+		if type(wpData[k]) ~= "table" then wpData[k] = {} end
+		return wpData[k]
+	end
+	local function wpNames()
+		local t = {}
+		for _, p in ipairs(wpList()) do t[#t + 1] = p.n end
+		return t
+	end
+	local function wpFind(name)
+		for i, p in ipairs(wpList()) do
+			if p.n == name then return i, p end
+		end
+		return nil, nil
+	end
+	local function wpSave()
+		return (writef(WP_FILE, HttpService:JSONEncode(wpData or {})))
+	end
+	local function wpRefresh(f, pick)
+		local el = f.dd and f.dd.pick
+		if not el then return end
+		pcall(function()
+			local names = wpNames()
+			if #names == 0 then names = { "（无）" } end
+			el:Refresh(names, true)
+			if pick then el:Set(pick, true) end
+		end)
+	end
+	reg({
+		id = "waypoint", name = "传送到路径点", category = "实用工具", kind = "action", actionText = "传送", desc = "按游戏分别保存常用位置",
+		config = { name = "", pick = "" },
+		settings = {
+			{ type = "input", key = "name", text = "名称", placeholder = "留空自动编号" },
+			{ type = "button", text = "保存当前位置", onClick = function(f)
+				local r = rootOf()
+				if not r then Notify.push("路径点", "角色还没加载好", "warn") return end
+				local list = wpList()
+				local name = trim(f.Config.name)
+				if name == "" then
+					local i = #list + 1
+					while wpFind("点 " .. i) do i += 1 end
+					name = "点 " .. i
+				end
+				local p = r.Position
+				local _, old = wpFind(name)
+				if old then
+					old.x, old.y, old.z = p.X, p.Y, p.Z
+				else
+					list[#list + 1] = { n = name, x = p.X, y = p.Y, z = p.Z }
+				end
+				local ok = wpSave()
+				wpRefresh(f, name)
+				f.Config.pick = name
+				Notify.push("路径点", (old and "已更新 " or "已保存 ") .. name .. (ok and "" or "（写入文件失败，重进会丢）"), ok and "success" or "warn")
+			end },
+			{ type = "dropdown", key = "pick", text = "选择路径点", values = wpNames },
+			{ type = "button", text = "删除选中", onClick = function(f)
+				local i, p = wpFind(f.Config.pick)
+				if not i then Notify.push("路径点", "请先选择一个路径点", "warn") return end
+				table.remove(wpList(), i)
+				wpSave()
+				f.Config.pick = ""
+				wpRefresh(f)
+				Notify.push("路径点", "已删除 " .. p.n, "info")
+			end },
+		},
+		enable = function(f)
+			local _, p = wpFind(f.Config.pick)
+			p = p or wpList()[1]
+			if not p then error("还没有保存路径点", 0) end
+			local r = rootOf()
+			if not r then error("角色还没加载好", 0) end
+			r.AssemblyLinearVelocity = Vector3.zero
+			r.CFrame = CFrame.new(p.x, p.y + 1, p.z)
+		end,
+	})
+
+	reg({
+		id = "freecam", name = "自由视角", category = "实用工具", desc = "镜头脱离角色自由飞行，适合截图录像",
+		config = { speed = 50 },
+		settings = { { type = "slider", key = "speed", text = "移动速度", min = 5, max = 300, step = 5 } },
+		enable = function(f)
+			local cam = WS.CurrentCamera
+			if not cam then error("没有摄像机", 0) end
+			local root = rootOf()
+			local prevType, prevAnchored = cam.CameraType, (root ~= nil and root.Anchored == true)
+			local pos = cam.CFrame.Position
+			local lv = cam.CFrame.LookVector
+			local yaw, pitch = math.atan2(-lv.X, -lv.Z), math.asin(clamp(lv.Y, -1, 1))
+			local controls
+			pcall(function()
+				controls = require(me:FindFirstChild("PlayerScripts"):FindFirstChild("PlayerModule")):GetControls()
+			end)
+			local up, down, mouseLast = false, false, nil
+			local bUp = hudButton(f, "▲", 46, 40, UDim2.new(1, -90, 1, -216))
+			local bDown = hudButton(f, "▼", 46, 40, UDim2.new(1, -90, 1, -122))
+			local function press(i) return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 end
+			f.maid:Give(bUp.InputBegan:Connect(function(i) if press(i) then up = true end end))
+			f.maid:Give(bUp.InputEnded:Connect(function(i) if press(i) then up = false end end))
+			f.maid:Give(bDown.InputBegan:Connect(function(i) if press(i) then down = true end end))
+			f.maid:Give(bDown.InputEnded:Connect(function(i) if press(i) then down = false end end))
+			-- 转视角：手机在空白处滑动；电脑按住右键拖动
+			-- 左下摇杆区和按钮上起手的手指不参与转视角，否则一走路镜头就乱转
+			local skip = {}
+			f.maid:Give(UIS.InputBegan:Connect(function(i, processed)
+				if i.UserInputType ~= Enum.UserInputType.Touch then return end
+				local c = WS.CurrentCamera
+				local vp, p = c and c.ViewportSize, i.Position
+				if processed or (vp and p and p.X < vp.X * 0.4 and p.Y > vp.Y * 0.4) then skip[i] = true end
+			end))
+			f.maid:Give(UIS.InputEnded:Connect(function(i) skip[i] = nil end))
+			f.maid:Give(UIS.InputChanged:Connect(function(i, processed)
+				if processed or skip[i] then return end
+				local dx, dy = 0, 0
+				if i.UserInputType == Enum.UserInputType.Touch then
+					dx, dy = i.Delta.X, i.Delta.Y
+				elseif i.UserInputType == Enum.UserInputType.MouseMovement then
+					local now = i.Position
+					if mouseLast and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then dx, dy = now.X - mouseLast.X, now.Y - mouseLast.Y end
+					mouseLast = now
+				end
+				yaw -= dx * 0.006
+				pitch = clamp(pitch - dy * 0.006, -1.45, 1.45)
+			end))
+			local function moveInput()
+				if controls then
+					local ok, v = pcall(function() return controls:GetMoveVector() end)
+					if ok and v then return v end
+				end
+				local x = (UIS:IsKeyDown(Enum.KeyCode.D) and 1 or 0) - (UIS:IsKeyDown(Enum.KeyCode.A) and 1 or 0)
+				local z = (UIS:IsKeyDown(Enum.KeyCode.S) and 1 or 0) - (UIS:IsKeyDown(Enum.KeyCode.W) and 1 or 0)
+				if x == 0 and z == 0 then
+					local h = humOf()
+					local md = h and h.MoveDirection
+					if md and md.Magnitude > 0.1 then
+						x = md:Dot(Vector3.new(math.cos(yaw), 0, -math.sin(yaw)))
+						z = -md:Dot(Vector3.new(-math.sin(yaw), 0, -math.cos(yaw)))
+					end
+				end
+				return Vector3.new(x, 0, z)
+			end
+			if root then root.Anchored = true end
+			cam.CameraType = Enum.CameraType.Scriptable
+			RunService:BindToRenderStep("WuScript_Freecam", Enum.RenderPriority.Camera.Value + 3, function(dt)
+				local c = WS.CurrentCamera
+				if not c then return end
+				if c.CameraType ~= Enum.CameraType.Scriptable then c.CameraType = Enum.CameraType.Scriptable end
+				local rot = CFrame.fromEulerAnglesYXZ(pitch, yaw, 0)
+				local dir = rot:VectorToWorldSpace(moveInput())
+				if up or UIS:IsKeyDown(Enum.KeyCode.E) then dir += Vector3.new(0, 1, 0) end
+				if down or UIS:IsKeyDown(Enum.KeyCode.Q) then dir -= Vector3.new(0, 1, 0) end
+				pos += dir * (f.Config.speed * math.min(dt or 0.016, 0.1))
+				c.CFrame = CFrame.new(pos) * rot
+			end)
+			f.maid:Give(me.CharacterAdded:Connect(function(ch)
+				task.wait(0.3)
+				if not f.Enabled then return end
+				root = ch:WaitForChild("HumanoidRootPart", 3)
+				prevAnchored = false
+				if root then root.Anchored = true end
+			end))
+			f.maid:Give(function()
+				pcall(function() RunService:UnbindFromRenderStep("WuScript_Freecam") end)
+				if root and root.Parent then root.Anchored = prevAnchored end
+				local c = WS.CurrentCamera
+				if c then
+					c.CameraType = prevType
+					local h = humOf()
+					if h then c.CameraSubject = h end
+				end
+			end)
+		end,
+	})
+
+	reg({
+		id = "cleanview", name = "纯净画面", category = "实用工具", desc = "隐藏游戏界面方便截图录屏（右上角可退出）",
+		enable = function(f)
+			local pg = me:FindFirstChildOfClass("PlayerGui")
+			local hidden = {}
+			local function hide(g)
+				if not g:IsA("ScreenGui") then return end
+				-- 保留手机摇杆和本脚本自己的界面
+				if g.Name == "TouchGui" or string.sub(g.Name, 1, 2) == "Wu" then return end
+				if g.Enabled then
+					hidden[g] = true
+					g.Enabled = false
+				end
+			end
+			if pg then
+				for _, g in ipairs(pg:GetChildren()) do pcall(hide, g) end
+				f.maid:Give(pg.ChildAdded:Connect(function(g)
+					task.defer(function() if f.Enabled then pcall(hide, g) end end)
+				end))
+			end
+			local starter, core = game:GetService("StarterGui"), {}
+			for _, name in ipairs({ "PlayerList", "Health", "Backpack", "Chat", "EmotesMenu" }) do
+				pcall(function()
+					local t = Enum.CoreGuiType[name]
+					if starter:GetCoreGuiEnabled(t) then
+						core[t] = true
+						starter:SetCoreGuiEnabled(t, false)
+					end
+				end)
+			end
+			local exit = hudButton(f, "退出纯净画面", 120, 28, UDim2.new(1, -130, 0, 64))
+			exit.BackgroundTransparency = 0.55
+			f.maid:Give(exit.Activated:Connect(function() f:Disable() end))
+			f.maid:Give(function()
+				for g in pairs(hidden) do pcall(function() g.Enabled = true end) end
+				for t in pairs(core) do pcall(function() starter:SetCoreGuiEnabled(t, true) end) end
+			end)
+		end,
+	})
+
+	reg({
+		id = "restremind", name = "休息提醒", category = "实用工具", desc = "每隔一段时间提醒你歇一会",
+		config = { minutes = 30 },
+		settings = { { type = "slider", key = "minutes", text = "间隔（分钟）", min = 5, max = 120, step = 5 } },
+		enable = function(f)
+			f.maid:Give(task.spawn(function()
+				local total, acc = 0, 0
+				while true do
+					task.wait(5)
+					acc += 5
+					if acc >= f.Config.minutes * 60 then
+						total += acc
+						acc = 0
+						Notify.push("休息提醒", "已经玩了约 " .. math.floor(total / 60) .. " 分钟，起来活动一下吧", "info")
+					end
+				end
+			end))
+		end,
+	})
+
+	-- ===== 服务器 =====
+	local hopping = false
+	local function hop(title, small)
+		if hopping then return end
+		hopping = true
+		task.spawn(function()
+			local ok, err = pcall(function()
+				local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder="
+					.. (small and "Asc" or "Desc") .. "&excludeFullGames=true&limit=100"
+				local data = HttpService:JSONDecode(game:HttpGet(url))
+				if type(data) ~= "table" or type(data.data) ~= "table" then error("拿不到服务器列表（可能请求太频繁）", 0) end
+				local list = {}
+				for _, s in ipairs(data.data) do
+					if s.id ~= game.JobId and type(s.playing) == "number" and s.playing < (s.maxPlayers or math.huge) then list[#list + 1] = s end
+				end
+				if #list == 0 then error("没有找到其他可加入的服务器", 0) end
+				local pick
+				if small then
+					table.sort(list, function(a, b) return a.playing < b.playing end)
+					for _, s in ipairs(list) do
+						if s.playing > 0 then pick = s break end
+					end
+					pick = pick or list[1]
+				else
+					pick = list[math.random(1, #list)]
+				end
+				Notify.push(title, "正在前往（" .. pick.playing .. "/" .. tostring(pick.maxPlayers) .. " 人）", "info")
+				game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, pick.id, me)
+			end)
+			hopping = false
+			if not ok then Notify.push(title, "失败：" .. tostring(err), "error") end
+		end)
+	end
+	reg({
+		id = "serverhop", quiet = true, name = "换一个服务器", category = "服务器", kind = "action", actionText = "切换",
+		enable = function()
+			UI.Confirm("换一个服务器", "将离开当前服务器，随机加入另一个。", function() hop("换一个服务器", false) end)
+		end,
+	})
+	reg({
+		id = "serversmall", quiet = true, name = "进入人少的服务器", category = "服务器", kind = "action", actionText = "切换",
+		enable = function()
+			UI.Confirm("进入人少的服务器", "将离开当前服务器，加入人数最少的一个。", function() hop("进入人少的服务器", true) end)
 		end,
 	})
 end
@@ -1254,25 +2462,37 @@ do
 		getgenv().ESP_Config = {
 		    Enabled = false,
 		    ShowPlayers = true,
-		    ShowNPCs = true,
+		    ShowNPCs = false,
 		    TeamCheck = true,
-		    DeadCheck = true,           -- ✅ NOVO: Dead Check no ESP
+		    DeadCheck = true,
 		    MaxDistance = 2500,
-		    NameTextSize = 16,
-		    DistanceTextSize = 14,
-		    InventoryTextSize = 13,
+		    NameTextSize = 14,
+		    DistanceTextSize = 12,
+		    InventoryTextSize = 10,
+		    ItemTextSize = 11,
 		    HPBarWidth = 60,
 		    HPBarHeight = 6,
+		    BoxThickness = 1,
+		    Opacity = 85,
+		    ShowCorners = true,
+		    ShowArrow = true,
+		    Gradient = true,
+		    ItemOffsetY = -98,
+		    NameOffsetY = -80,
+		    DistanceOffsetY = -64,
+		    HPBarOffsetY = 62,
+		    InventoryOffsetY = 98,
 		    ShowBox = true,
 		    ShowLine = true,
 		    ShowStick = true,
 		    ShowName = true,
 		    ShowDistance = true,
 		    ShowHPBar = true,
+		    ShowHPText = true,
 		    ShowEquippedItem = true,
 		    ShowInventory = false,
 		    UseTeamColor = true,
-		    EnemyColor = Color3.fromRGB(255, 80, 80),
+		    EnemyColor = Color3.fromRGB(0, 229, 255),
 		    AllyColor  = Color3.fromRGB(80, 255, 80),
 		    LineColor  = Color3.fromRGB(255, 255, 0),
 		    StickColor = Color3.fromRGB(255, 255, 255)
@@ -2023,303 +3243,489 @@ do
 		end
 		
 		--// ==================================================
-		--// 4. FUNÇÕES DO ESP PRO (COM DEAD CHECK)
+		--// 4. ESP PRO（重写：精美样式 / 平滑 / 低开销）
 		--// ==================================================
-		
-		local function newDrawing(t)
-		    local obj = Drawing.new(t)
-		    obj.Visible = false
-		    obj.ZIndex = 2
-		    return obj
+		do
+		local function __wuEspNew()
+		if getgenv and type(getgenv().__WU_ESP_CLEANUP) == "function" then pcall(getgenv().__WU_ESP_CLEANUP) end
+		if getgenv then
+			local cal = getgenv().__WU_CAL
+			if cal then pcall(function() cal:Destroy() end) getgenv().__WU_CAL = nil end
 		end
-		
-		local function setDrawingVisibility(parts, isVisible)
-		    for _, obj in pairs(parts) do
-		        if obj.Visible ~= isVisible then
-		            obj.Visible = isVisible
-		        end
-		    end
+		pcall(function() RunService:UnbindFromRenderStep("WuCal") end)
+		local ESP_GEN = (tonumber((getgenv and getgenv().__WU_ESP_GEN) or 0) or 0) + 1
+		if getgenv then getgenv().__WU_ESP_GEN = ESP_GEN end
+		local function espAlive() return (not getgenv) or getgenv().__WU_ESP_GEN == ESP_GEN end
+		local function espCfg()
+			local c = getgenv and getgenv().ESP_Config
+			if type(c) ~= "table" then c = {} end
+			return c
 		end
-		
-		local function getCharacterHumanoid(model)
-		    if not model or not model:IsA("Model") then return nil, nil end
-		    local hum = model:FindFirstChildOfClass("Humanoid")
-		    if not hum then return nil, nil end
-		    local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso")
-		    if not root then return nil, nil end
-		    return hum, root
+		local espDbg = { updates = 0, active = 0, scenes = 0, boxes = 0, created = 0, errs = 0, err = nil }
+		if getgenv then getgenv().__WU_ESP_DEBUG = espDbg end
+		local function esv(o, k, v)
+			if o and o[k] ~= v then pcall(function() o[k] = v end) end
 		end
-		
-		local function getPlayerFromCharacterESP(model)
-		    return Players:GetPlayerFromCharacter(model)
+		local function evis(o, v)
+			if o and o.Visible ~= v then pcall(function() o.Visible = v end) end
 		end
-		
-		local function getEquippedToolName(model)
-		    for _, v in ipairs(model:GetChildren()) do
-		        if v:IsA("Tool") or v:IsA("Accessory") then return v.Name end
-		    end
-		    return nil
+		local function u2(x, y) return UDim2.fromOffset(x, y) end
+		local function mkFrame(parent)
+			local f = Instance.new("Frame")
+			f.BorderSizePixel = 0
+			f.BackgroundTransparency = 1
+			f.Active = false
+			f.Parent = parent
+			return f
 		end
-		
-		local function getInventoryItems(model)
-		    local items = {}
-		    local plr = getPlayerFromCharacterESP(model)
-		    
-		    for _, v in ipairs(model:GetChildren()) do
-		        if v:IsA("Tool") then
-		            table.insert(items, v.Name .. " (Eq)")
-		        end
-		    end
-		    
-		    if plr and plr:FindFirstChild("Backpack") then
-		        for _, v in ipairs(plr.Backpack:GetChildren()) do
-		            if v:IsA("Tool") then
-		                table.insert(items, v.Name)
-		            end
-		        end
-		    end
-		    
-		    if #items > 0 then
-		        return table.concat(items, "\n")
-		    end
-		    return nil
+		local function mkText(parent, font)
+			local t = Instance.new("TextLabel")
+			t.BackgroundTransparency = 1
+			t.BorderSizePixel = 0
+			t.AnchorPoint = Vector2.new(0.5, 0.5)
+			t.Text = ""
+			t.RichText = false
+			t.TextWrapped = false
+			t.Font = font or Enum.Font.GothamBold
+			t.TextStrokeColor3 = Color3.new(0, 0, 0)
+			t.TextStrokeTransparency = 0
+			t.Visible = false
+			t.Parent = parent
+			return t
 		end
-		
-		local function getTeamColor(model)
-		    local plr = getPlayerFromCharacterESP(model)
-		    if plr and plr.Team then return plr.TeamColor and plr.TeamColor.Color or plr.Team.Color end
-		    return nil
+		local function espTool(char)
+			local t = char:FindFirstChildOfClass("Tool")
+			return t and t.Name or nil
 		end
-		
-		local function isAlly(model)
-		    local plr = getPlayerFromCharacterESP(model)
-		    if plr and LocalPlayer then
-		        if LocalPlayer.Team and plr.Team and LocalPlayer.Team == plr.Team then return true end
-		        if LocalPlayer.TeamColor and plr.TeamColor and LocalPlayer.TeamColor == plr.TeamColor then return true end
-		    end
-		    local teamValue = model:FindFirstChild("Team") or model:FindFirstChild("TeamColor")
-		    if teamValue and LocalPlayer.Team then
-		        if tostring(teamValue.Value) == tostring(LocalPlayer.Team.Name) then return true end
-		    end
-		    return false
+		local function espInvText(plr)
+			if not plr then return nil end
+			local items = {}
+			local bp = plr:FindFirstChild("Backpack")
+			if bp then
+				for _, v in ipairs(bp:GetChildren()) do
+					if v:IsA("Tool") then items[#items + 1] = v.Name end
+					if #items >= 8 then break end
+				end
+			end
+			if #items == 0 then return nil end
+			return table.concat(items, ", ")
 		end
-		
-		local function createESP(model)
-		    if ESP_Objects[model] then return end
-		    local parts = {}
-		    parts.Box = newDrawing("Square"); parts.Box.Thickness = 1; parts.Box.Filled = false
-		    parts.Line = newDrawing("Line"); parts.Line.Thickness = 1
-		    parts.Stick = newDrawing("Line"); parts.Stick.Thickness = 1
-		    parts.NameText = newDrawing("Text"); parts.NameText.Center = true; parts.NameText.Outline = true; parts.NameText.Font = 2
-		    parts.DistanceText = newDrawing("Text"); parts.DistanceText.Center = true; parts.DistanceText.Outline = true; parts.DistanceText.Font = 2
-		    parts.HPBarBack = newDrawing("Square"); parts.HPBarBack.Filled = true; parts.HPBarBack.Color = Color3.fromRGB(0, 0, 0)
-		    parts.HPBar = newDrawing("Square"); parts.HPBar.Filled = true
-		    parts.HPText = newDrawing("Text"); parts.HPText.Center = true; parts.HPText.Outline = true; parts.HPText.Font = 2; parts.HPText.Size = 13
-		    parts.ItemText = newDrawing("Text"); parts.ItemText.Center = true; parts.ItemText.Outline = true; parts.ItemText.Font = 2; parts.ItemText.Size = 13
-		    parts.InventoryText = newDrawing("Text"); parts.InventoryText.Center = true; parts.InventoryText.Outline = true; parts.InventoryText.Font = 2; parts.InventoryText.Size = ESP_Config.InventoryTextSize
-		    
-		    ESP_Objects[model] = parts
-		
-		    model.AncestryChanged:Connect(function(_, parent)
-		        if not parent and ESP_Objects[model] then
-		            for _, obj in pairs(ESP_Objects[model]) do if obj and obj.Remove then obj:Remove() end end
-		            ESP_Objects[model] = nil
-		        end
-		    end)
+		local function espTeamColor(plr)
+			if not plr then return nil end
+			local tc = plr.TeamColor
+			local c = tc and tc.Color
+			if c then return c end
+			if plr.Team then return plr.Team.Color end
+			return nil
 		end
-		
-		local function worldToViewport(pos)
-		    local v, onScreen = Camera:WorldToViewportPoint(pos)
-		    return Vector2.new(v.X, v.Y), onScreen, v.Z
+		local function espIsAlly(plr)
+			if not plr or plr == LocalPlayer then return true end
+			if LocalPlayer.Team and plr.Team then return LocalPlayer.Team == plr.Team end
+			return false
 		end
-		
-		-- ✅ MODIFICADO: updateESP com Dead Check
-		local function updateESP()
-		    if not ESP_Config.Enabled then
-		        for _, parts in pairs(ESP_Objects) do setDrawingVisibility(parts, false) end
-		        return
-		    end
-		
-		    local cameraPos = Camera.CFrame.Position
-		
-		    for model, parts in pairs(ESP_Objects) do
-		        local hum, root = getCharacterHumanoid(model)
-		        
-		        if not hum or not root then
-		            setDrawingVisibility(parts, false)
-		            continue
-		        end
-		        
-		        -- ✅ Dead Check no ESP
-		        if ESP_Config.DeadCheck and IsDead(model) then
-		            setDrawingVisibility(parts, false)
-		            continue
-		        end
-		
-		        local isPlayer = (getPlayerFromCharacterESP(model) ~= nil)
-		        
-		        if isPlayer and not ESP_Config.ShowPlayers then
-		            setDrawingVisibility(parts, false)
-		            continue
-		        end
-		        
-		        if not isPlayer and not ESP_Config.ShowNPCs then
-		            setDrawingVisibility(parts, false)
-		            continue
-		        end
-		
-		        local distance = (root.Position - cameraPos).Magnitude
-		        if distance > ESP_Config.MaxDistance then
-		            setDrawingVisibility(parts, false)
-		            continue
-		        end
-		
-		        local isModelAlly = isAlly(model)
-		        if ESP_Config.TeamCheck and isModelAlly then
-		            setDrawingVisibility(parts, false)
-		            continue
-		        end
-		
-		        local rootPos, onScreen, depth = worldToViewport(root.Position)
-		        if onScreen and depth > 0 then
-		            
-		            local color = ESP_Config.EnemyColor
-		            if isModelAlly then color = ESP_Config.AllyColor 
-		            elseif ESP_Config.UseTeamColor then
-		                local tc = getTeamColor(model)
-		                if tc then color = tc end
-		            end
-		
-		            local size = model:GetExtentsSize()
-		            
-		            -- Box ESP
-		            if ESP_Config.ShowBox then
-		                local top = root.Position + Vector3.new(0, size.Y / 2, 0)
-		                local bottom = root.Position - Vector3.new(0, size.Y / 2, 0)
-		                local topV2, on1 = worldToViewport(top)
-		                local bottomV2, on2 = worldToViewport(bottom)
-		                if on1 and on2 then
-		                    local height = math.abs(topV2.Y - bottomV2.Y)
-		                    local width = height / 2
-		                    parts.Box.Size = Vector2.new(width, height)
-		                    parts.Box.Position = Vector2.new(rootPos.X - width / 2, topV2.Y)
-		                    parts.Box.Color = color
-		                    parts.Box.Visible = true
-		                else parts.Box.Visible = false end
-		            else parts.Box.Visible = false end
-		
-		            -- Line ESP
-		            if ESP_Config.ShowLine then
-		                parts.Line.From = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y)
-		                parts.Line.To = rootPos
-		                parts.Line.Color = ESP_Config.LineColor
-		                parts.Line.Visible = true
-		            else parts.Line.Visible = false end
-		
-		            -- Stick ESP
-		            if ESP_Config.ShowStick then
-		                local head = model:FindFirstChild("Head") or root
-		                local headV2, hOn = worldToViewport(head.Position)
-		                local footV2, fOn = worldToViewport(root.Position - Vector3.new(0, size.Y / 2, 0))
-		                
-		                if hOn and fOn then
-		                    parts.Stick.From = headV2; parts.Stick.To = footV2
-		                    parts.Stick.Color = ESP_Config.StickColor; parts.Stick.Visible = true
-		                else parts.Stick.Visible = false end
-		            else parts.Stick.Visible = false end
-		
-		            -- Nome ESP
-		            if ESP_Config.ShowName then
-		                parts.NameText.Position = rootPos - Vector2.new(0, 30)
-		                parts.NameText.Size = ESP_Config.NameTextSize
-		                parts.NameText.Color = color
-		                parts.NameText.Text = model.Name
-		                parts.NameText.Visible = true
-		            else parts.NameText.Visible = false end
-		
-		            -- Distância ESP
-		            if ESP_Config.ShowDistance then
-		                parts.DistanceText.Position = rootPos - Vector2.new(0, 15)
-		                parts.DistanceText.Size = ESP_Config.DistanceTextSize
-		                parts.DistanceText.Color = Color3.fromRGB(255, 255, 255)
-		                parts.DistanceText.Text = string.format("[%.0f m]", distance)
-		                parts.DistanceText.Visible = true
-		            else parts.DistanceText.Visible = false end
-		
-		            -- HP Bar
-		            local barYFinal = rootPos.Y + 25
-		            local barHFinal = ESP_Config.HPBarHeight
-		            
-		            if ESP_Config.ShowHPBar then
-		                local hpPercent = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
-		                local barW, barH = ESP_Config.HPBarWidth, ESP_Config.HPBarHeight
-		                local barX, barY = rootPos.X - barW / 2, rootPos.Y + 25
-		                barYFinal = barY
-		                parts.HPBarBack.Size = Vector2.new(barW, barH)
-		                parts.HPBarBack.Position = Vector2.new(barX, barY); parts.HPBarBack.Visible = true
-		                parts.HPBar.Size = Vector2.new(barW * hpPercent, barH)
-		                parts.HPBar.Position = Vector2.new(barX, barY)
-		                parts.HPBar.Color = Color3.fromRGB(255 * (1 - hpPercent), 255 * hpPercent, 0)
-		                parts.HPBar.Visible = true
-		                parts.HPText.Position = Vector2.new(rootPos.X, barY + barH + 8)
-		                parts.HPText.Color = Color3.fromRGB(255, 255, 255)
-		                parts.HPText.Text = string.format("%.0f / %.0f", hum.Health, hum.MaxHealth)
-		                parts.HPText.Visible = true
-		            else
-		                parts.HPBarBack.Visible = false; parts.HPBar.Visible = false; parts.HPText.Visible = false
-		            end
-		
-		            -- Item equipado
-		            if ESP_Config.ShowEquippedItem then
-		                local itemName = getEquippedToolName(model)
-		                if itemName then
-		                    parts.ItemText.Position = rootPos - Vector2.new(0, 45)
-		                    parts.ItemText.Color = Color3.fromRGB(120, 255, 120)
-		                    parts.ItemText.Text = "[" .. itemName .. "]"
-		                    parts.ItemText.Visible = true
-		                else parts.ItemText.Visible = false end
-		            else parts.ItemText.Visible = false end
-		
-		            -- Inventário Completo ESP
-		            if ESP_Config.ShowInventory then
-		                local invText = getInventoryItems(model)
-		                if invText then
-		                    parts.InventoryText.Position = Vector2.new(rootPos.X, barYFinal + barHFinal + 25)
-		                    parts.InventoryText.Size = ESP_Config.InventoryTextSize
-		                    parts.InventoryText.Color = Color3.fromRGB(200, 200, 255)
-		                    parts.InventoryText.Text = invText
-		                    parts.InventoryText.Visible = true
-		                else 
-		                    parts.InventoryText.Visible = false 
-		                end
-		            else 
-		                parts.InventoryText.Visible = false 
-		            end
-		            
-		        else
-		            setDrawingVisibility(parts, false)
-		        end
-		    end
+		local parentGui
+		do
+			local ok, h = pcall(function() return gethui and gethui() end)
+			if ok and h then parentGui = h else parentGui = game:GetService("CoreGui") end
 		end
-		
-		local function scanWorkspace()
-		    for _, plr in ipairs(Players:GetPlayers()) do
-		        if plr ~= LocalPlayer and plr.Character then
-		            local hum, root = getCharacterHumanoid(plr.Character)
-		            if hum and root then createESP(plr.Character) end
-		        end
-		    end
-		    for _, obj in ipairs(workspace:GetDescendants()) do
-		        if obj:IsA("Model") then
-		            local hum, root = getCharacterHumanoid(obj)
-		            if hum and root then
-		                local owner = getPlayerFromCharacterESP(obj)
-		                if not owner or owner == nil then createESP(obj) end
-		            end
-		        end
-		    end
+		local rootGui = Instance.new("ScreenGui")
+		rootGui.Name = "WuScript_ESP"
+		rootGui.IgnoreGuiInset = true
+		rootGui.ResetOnSpawn = false
+		rootGui.DisplayOrder = 5
+		rootGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		rootGui.Parent = parentGui
+		pcall(function() if syn and syn.protect_gui then syn.protect_gui(rootGui) end end)
+		local function espMakeScene()
+			local sc = { cur = { x = 0, y = 0, w = 0, h = 0, a = 0 }, corners = {}, objs = {} }
+			local function reg(o) sc.objs[#sc.objs + 1] = o return o end
+			sc.boxShadow = reg(mkFrame(rootGui))
+			local sh = Instance.new("UIStroke")
+			sh.Color = Color3.new(0, 0, 0)
+			sh.Thickness = 3
+			sh.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			sh.Parent = sc.boxShadow
+			sc.boxShadowStroke = sh
+			sc.boxShadow.Visible = false
+			sc.box = reg(mkFrame(rootGui))
+			local st = Instance.new("UIStroke")
+			st.Color = Color3.new(1, 1, 1)
+			st.Thickness = 1
+			st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+			st.Parent = sc.box
+			sc.boxStroke = st
+			sc.box.Visible = false
+			for i = 1, 8 do
+				local c = reg(mkFrame(rootGui))
+				c.Visible = false
+				sc.corners[i] = c
+			end
+			sc.line = reg(mkFrame(rootGui)); sc.line.AnchorPoint = Vector2.new(0.5, 0.5); sc.line.Visible = false
+			sc.stick = reg(mkFrame(rootGui)); sc.stick.Visible = false
+			sc.hpBack = reg(mkFrame(rootGui)); sc.hpBack.BackgroundColor3 = Color3.fromRGB(15, 18, 25); sc.hpBack.Visible = false
+			pcall(function() local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 2); c.Parent = sc.hpBack end)
+			sc.hpFill = reg(mkFrame(rootGui)); sc.hpFill.Visible = false
+			pcall(function() local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 2); c.Parent = sc.hpFill end)
+			sc.name = reg(mkText(rootGui, Enum.Font.GothamBold))
+			sc.dist = reg(mkText(rootGui, Enum.Font.GothamMedium))
+			sc.tool = reg(mkText(rootGui, Enum.Font.GothamMedium))
+			sc.hpText = reg(mkText(rootGui, Enum.Font.GothamBold))
+			sc.inv = reg(mkText(rootGui, Enum.Font.GothamMedium))
+			sc.arrow = reg(mkText(rootGui, Enum.Font.GothamBold))
+			sc.arrow.Text = "▲"
+			sc.arrow.Size = u2(22, 22)
+			sc.arrow.TextSize = 18
+			sc.arrow.Visible = false
+			return sc
 		end
-		
+		local function espDestroy(sc)
+			if not sc then return end
+			for _, o in ipairs(sc.objs) do pcall(function() o:Destroy() end) end
+		end
+		local function espHideBox(sc)
+			for i = 1, 8 do evis(sc.corners[i], false) end
+			evis(sc.box, false); evis(sc.boxShadow, false); evis(sc.line, false); evis(sc.stick, false)
+			evis(sc.hpBack, false); evis(sc.hpFill, false)
+			evis(sc.name, false); evis(sc.dist, false); evis(sc.tool, false); evis(sc.hpText, false); evis(sc.inv, false)
+		end
+		local function espHideAll(sc)
+			espHideBox(sc)
+			evis(sc.arrow, false)
+			sc.shown = false
+			sc.cur.a = 0
+		end
+		local espScenes = {}
+		local espNpcCache = {}
+		local function espUpdateScene(sc, info, cam, vp, camPos, cfg)
+			local root, hum = info.root, info.hum
+			local rootPos = root.Position
+			local dist = (rootPos - camPos).Magnitude
+			local maxD = math.max(tonumber(cfg.MaxDistance) or 2500, 1)
+			if dist > maxD or not root.Parent or not hum.Parent or (cfg.DeadCheck ~= false and IsDead(info.char)) then
+				espHideAll(sc)
+				return
+			end
+			local ally = info.plr and espIsAlly(info.plr) or false
+			if cfg.TeamCheck and ally then
+				espHideAll(sc)
+				return
+			end
+			local baseCol = cfg.EnemyColor or Color3.fromRGB(0, 229, 255)
+			if ally then
+				baseCol = cfg.AllyColor or Color3.fromRGB(80, 255, 80)
+			elseif cfg.UseTeamColor and info.plr then
+				local tc = espTeamColor(info.plr)
+				if tc then baseCol = tc end
+			end
+			local op = math.clamp((tonumber(cfg.Opacity) or 85) / 100, 0.2, 1)
+			local col = baseCol
+			if cfg.Gradient ~= false then
+				col = baseCol:Lerp(Color3.fromRGB(167, 139, 250), math.clamp(dist / maxD, 0, 1))
+			end
+			local lineCol = (cfg.Gradient ~= false) and col or (cfg.LineColor or col)
+			local head = info.char:FindFirstChild("Head")
+			local topPos = head and (head.Position + Vector3.new(0, 0.62, 0)) or (rootPos + Vector3.new(0, 2.3, 0))
+			local botPos = rootPos - Vector3.new(0, math.max(2.6, (tonumber(hum.HipHeight) or 2) + 0.9), 0)
+			local vTop = cam:WorldToViewportPoint(topPos)
+			local vBot = cam:WorldToViewportPoint(botPos)
+			local okBox = vTop.Z > 0.1 and vBot.Z > 0.1
+			local cx, topY, botY, h, w = 0, 0, 0, 0, 0
+			if okBox then
+				topY = math.min(vTop.Y, vBot.Y)
+				botY = math.max(vTop.Y, vBot.Y)
+				h = botY - topY
+				local right = root.CFrame.RightVector
+				local vL = cam:WorldToViewportPoint(rootPos - right * 1.05)
+				local vR = cam:WorldToViewportPoint(rootPos + right * 1.05)
+				w = math.abs(vR.X - vL.X)
+				if w < h * 0.3 then w = h * 0.5 end
+				if w > h * 1.3 then w = h * 1.1 end
+				cx = (vTop.X + vBot.X) * 0.5
+				okBox = h > 5 and (cx + w / 2 > -40) and (cx - w / 2 < vp.X + 40) and (topY < vp.Y + 40) and (botY > -40)
+			end
+			if okBox then
+				local cur = sc.cur
+				cur.x, cur.y, cur.w, cur.h = cx - w / 2, topY, w, h
+				cur.a = math.clamp((maxD - dist) / math.max(maxD * 0.18, 1), 0, 1)
+				sc.shown = true
+				local a = cur.a * op
+				local x, y, bw, bh = cur.x, cur.y, cur.w, cur.h
+				local x2, y2 = x + bw, y + bh
+				local thick = math.clamp(math.floor(tonumber(cfg.BoxThickness) or 1), 1, 4)
+				local showBox = cfg.ShowBox ~= false
+				evis(sc.box, showBox)
+				evis(sc.boxShadow, showBox)
+				if showBox then
+					esv(sc.box, "Position", u2(x, y))
+					esv(sc.box, "Size", u2(bw, bh))
+					esv(sc.boxStroke, "Color", col)
+					esv(sc.boxStroke, "Thickness", thick)
+					esv(sc.boxStroke, "Transparency", 1 - a * 0.5)
+					esv(sc.boxShadow, "Position", u2(x, y))
+					esv(sc.boxShadow, "Size", u2(bw, bh))
+					esv(sc.boxShadowStroke, "Thickness", thick + 2)
+					esv(sc.boxShadowStroke, "Transparency", 1 - a * 0.30)
+				end
+				local clen = math.clamp(math.min(bw, bh) * 0.26, 6, 18)
+				local ct = thick + 1
+				local cornerOn = cfg.ShowCorners ~= false
+				for i = 1, 8 do
+					local l = sc.corners[i]
+					evis(l, cornerOn)
+					if cornerOn then
+						local px, py, sw, sh
+						if i == 1 then px, py, sw, sh = x, y, clen, ct
+						elseif i == 2 then px, py, sw, sh = x, y, ct, clen
+						elseif i == 3 then px, py, sw, sh = x2 - clen, y, clen, ct
+						elseif i == 4 then px, py, sw, sh = x2 - ct, y, ct, clen
+						elseif i == 5 then px, py, sw, sh = x, y2 - ct, clen, ct
+						elseif i == 6 then px, py, sw, sh = x, y2 - clen, ct, clen
+						elseif i == 7 then px, py, sw, sh = x2 - clen, y2 - ct, clen, ct
+						else px, py, sw, sh = x2 - ct, y2 - clen, ct, clen end
+						esv(l, "Position", u2(px, py))
+						esv(l, "Size", u2(sw, sh))
+						esv(l, "BackgroundColor3", col)
+						esv(l, "BackgroundTransparency", 1 - a * 0.96)
+					end
+				end
+				local stickOn = cfg.ShowStick ~= false
+				evis(sc.stick, stickOn)
+				if stickOn then
+					esv(sc.stick, "Position", u2(x + bw / 2, y))
+					esv(sc.stick, "Size", u2(1, bh))
+					esv(sc.stick, "BackgroundColor3", cfg.StickColor or Color3.new(1, 1, 1))
+					esv(sc.stick, "BackgroundTransparency", 1 - a * 0.42)
+				end
+				local lineOn = cfg.ShowLine ~= false
+				evis(sc.line, lineOn)
+				if lineOn then
+					local p0x, p0y = vp.X / 2, vp.Y
+					local p1x, p1y = x + bw / 2, y2
+					local dx, dy = p1x - p0x, p1y - p0y
+					local len = math.sqrt(dx * dx + dy * dy)
+					local ang = (len > 0.01) and math.deg(math.atan2(dy, dx)) or 0
+					esv(sc.line, "Position", u2((p0x + p1x) / 2, (p0y + p1y) / 2))
+					esv(sc.line, "Size", u2(len, 1))
+					esv(sc.line, "Rotation", ang)
+					esv(sc.line, "BackgroundColor3", lineCol)
+					esv(sc.line, "BackgroundTransparency", 1 - a * 0.35)
+				end
+				local hpRatio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+				local hpColor = Color3.fromHSV(0.33 * hpRatio, 0.78, 1)
+				local hpOn = cfg.ShowHPBar ~= false
+				evis(sc.hpBack, hpOn); evis(sc.hpFill, hpOn)
+				if hpOn then
+					local hx = x - 8
+					esv(sc.hpBack, "Position", u2(hx, y))
+					esv(sc.hpBack, "Size", u2(4, bh))
+					esv(sc.hpBack, "BackgroundTransparency", 1 - a * 0.55)
+					local fh = math.max(bh * hpRatio, 1)
+					esv(sc.hpFill, "Position", u2(hx, y + bh - fh))
+					esv(sc.hpFill, "Size", u2(4, fh))
+					esv(sc.hpFill, "BackgroundColor3", hpColor)
+					esv(sc.hpFill, "BackgroundTransparency", 1 - a)
+				end
+				local nameSize = math.clamp(math.floor(tonumber(cfg.NameTextSize) or 14), 10, 26)
+				local distSize = math.clamp(math.floor(tonumber(cfg.DistanceTextSize) or 12), 10, 24)
+				local itemSize = math.clamp(math.floor(tonumber(cfg.ItemTextSize) or 11), 10, 22)
+				local invSize = math.clamp(math.floor(tonumber(cfg.InventoryTextSize) or 10), 9, 18)
+				local hpTextOn = cfg.ShowHPText ~= false
+				evis(sc.hpText, hpTextOn)
+				if hpTextOn then
+					esv(sc.hpText, "Position", u2(x - 8, y - 11))
+					esv(sc.hpText, "Size", u2(48, 14))
+					esv(sc.hpText, "TextSize", 10)
+					esv(sc.hpText, "Text", tostring(math.max(0, math.floor(hum.Health + 0.5))))
+					esv(sc.hpText, "TextColor3", hpColor)
+					esv(sc.hpText, "TextTransparency", 1 - a)
+					esv(sc.hpText, "TextStrokeTransparency", 1 - a * 0.85)
+				end
+				local nameOn = cfg.ShowName ~= false
+				evis(sc.name, nameOn)
+				if nameOn then
+					esv(sc.name, "Position", u2(x + bw / 2, y - 6 - nameSize / 2))
+					esv(sc.name, "Size", u2(260, nameSize + 6))
+					esv(sc.name, "TextSize", nameSize)
+					esv(sc.name, "Text", info.name)
+					esv(sc.name, "TextColor3", Color3.new(1, 1, 1):Lerp(col, 0.25))
+					esv(sc.name, "TextTransparency", 1 - a)
+					esv(sc.name, "TextStrokeTransparency", 1 - a * 0.85)
+				end
+				local tn = (not info.isNpc) and cfg.ShowEquippedItem ~= false and espTool(info.char) or nil
+				local inv = (not info.isNpc) and cfg.ShowInventory and espInvText(info.plr) or nil
+				local showDist = cfg.ShowDistance ~= false
+				local stackY = y2 + 5
+				local distCy = stackY + distSize / 2
+				if showDist then stackY = stackY + distSize + 3 end
+				local toolCy = stackY + itemSize / 2
+				if tn then stackY = stackY + itemSize + 2 end
+				local invCy = stackY + invSize / 2
+				evis(sc.dist, showDist)
+				if showDist then
+					esv(sc.dist, "Position", u2(x + bw / 2, distCy))
+					esv(sc.dist, "Size", u2(120, distSize + 4))
+					esv(sc.dist, "TextSize", distSize)
+					esv(sc.dist, "Text", string.format("%dm", math.floor(dist + 0.5)))
+					esv(sc.dist, "TextColor3", Color3.fromRGB(220, 226, 240))
+					esv(sc.dist, "TextTransparency", 1 - a * 0.92)
+					esv(sc.dist, "TextStrokeTransparency", 1 - a * 0.8)
+				end
+				evis(sc.tool, tn ~= nil)
+				if tn then
+					esv(sc.tool, "Position", u2(x + bw / 2, toolCy))
+					esv(sc.tool, "Size", u2(220, itemSize + 4))
+					esv(sc.tool, "TextSize", itemSize)
+					esv(sc.tool, "Text", "[" .. tn .. "]")
+					esv(sc.tool, "TextColor3", col)
+					esv(sc.tool, "TextTransparency", 1 - a * 0.88)
+					esv(sc.tool, "TextStrokeTransparency", 1 - a * 0.8)
+				end
+				evis(sc.inv, inv ~= nil)
+				if inv then
+					esv(sc.inv, "Position", u2(x + bw / 2, invCy))
+					esv(sc.inv, "Size", u2(260, invSize + 4))
+					esv(sc.inv, "TextSize", invSize)
+					esv(sc.inv, "Text", inv)
+					esv(sc.inv, "TextColor3", Color3.fromRGB(200, 200, 255))
+					esv(sc.inv, "TextTransparency", 1 - a * 0.88)
+					esv(sc.inv, "TextStrokeTransparency", 1 - a * 0.8)
+				end
+				evis(sc.arrow, false)
+			else
+				espHideBox(sc)
+				local showArrow = cfg.ShowArrow ~= false
+				evis(sc.arrow, showArrow)
+				if showArrow then
+					local v = cam:WorldToViewportPoint(rootPos)
+					local dir = Vector2.new(v.X - vp.X / 2, v.Y - vp.Y / 2)
+					if v.Z < 0 then dir = -dir end
+					if dir.Magnitude < 0.001 then dir = Vector2.new(0, 1) end
+					local u = dir.Unit
+					local sx = (vp.X / 2 - 28) / math.max(math.abs(u.X), 1e-4)
+					local sy = (vp.Y / 2 - 28) / math.max(math.abs(u.Y), 1e-4)
+					local s = math.min(sx, sy)
+					local px, py = vp.X / 2 + u.X * s, vp.Y / 2 + u.Y * s
+					esv(sc.arrow, "Position", u2(px, py))
+					esv(sc.arrow, "Rotation", math.deg(math.atan2(u.Y, u.X)) + 90)
+					esv(sc.arrow, "TextColor3", col)
+					esv(sc.arrow, "TextTransparency", 1 - op * 0.9)
+					esv(sc.arrow, "TextStrokeTransparency", 1 - op * 0.45)
+				end
+			end
+		end
+		local espStopped = false
+		local function espStop()
+			if espStopped then return end
+			espStopped = true
+			pcall(function() RunService:UnbindFromRenderStep("WuScript_ESP_Engine") end)
+			for _, sc in pairs(espScenes) do espDestroy(sc) end
+			espScenes = {}
+			pcall(function() rootGui:Destroy() end)
+		end
+		RunService:BindToRenderStep("WuScript_ESP_Engine", Enum.RenderPriority.Camera.Value + 2, function(dt)
+			if not espAlive() then
+				espStop()
+				return
+			end
+			local cfg = espCfg()
+			if not cfg.Enabled then
+				if next(espScenes) then
+					for _, sc in pairs(espScenes) do espDestroy(sc) end
+					espScenes = {}
+				end
+				espDbg.scenes = 0; espDbg.boxes = 0
+				return
+			end
+			espDbg.updates = espDbg.updates + 1
+			local cam = workspace.CurrentCamera
+			if not cam then return end
+			local vp = cam.ViewportSize
+			local camPos = cam.CFrame.Position
+			local active = {}
+			if cfg.ShowPlayers ~= false then
+				for _, plr in ipairs(Players:GetPlayers()) do
+					if plr ~= LocalPlayer then
+						local char = plr.Character
+						if char then
+							local hum = char:FindFirstChildOfClass("Humanoid")
+							local root = char:FindFirstChild("HumanoidRootPart")
+							if hum and root and (cfg.DeadCheck == false or not IsDead(char)) then
+								active[char] = { char = char, hum = hum, root = root, name = plr.DisplayName, plr = plr, isNpc = false }
+							end
+						end
+					end
+				end
+			end
+			if cfg.ShowNPCs then
+				for _, char in ipairs(espNpcCache) do
+					if char.Parent then
+						local hum = char:FindFirstChildOfClass("Humanoid")
+						local root = char:FindFirstChild("HumanoidRootPart")
+						if hum and root and (cfg.DeadCheck == false or not IsDead(char)) then
+							local nm = char:GetAttribute("DisplayName") or char.Name
+							active[char] = { char = char, hum = hum, root = root, name = tostring(nm), plr = nil, isNpc = true }
+						end
+					end
+				end
+			end
+			for char, sc in pairs(espScenes) do
+				if not active[char] then
+					espDestroy(sc)
+					espScenes[char] = nil
+				end
+			end
+			for char, info in pairs(active) do
+				local sc = espScenes[char]
+				if not sc then
+					local okm, mk = pcall(espMakeScene)
+					if okm and mk then sc = mk; espScenes[char] = sc; espDbg.created = espDbg.created + 1 else espDbg.errs = espDbg.errs + 1; espDbg.err = 'make:' .. tostring(mk) end
+				end
+				if sc then
+					local ok, err = pcall(espUpdateScene, sc, info, cam, vp, camPos, cfg)
+					if not ok then espDbg.errs = espDbg.errs + 1; espDbg.err = tostring(err); espHideAll(sc) end
+				end
+			end
+			local act, scn, boxn = 0, 0, 0
+			for _ in pairs(active) do act = act + 1 end
+			for _, sc in pairs(espScenes) do
+				scn = scn + 1
+				if sc.box and sc.box.Visible then boxn = boxn + 1 end
+			end
+			espDbg.active = act; espDbg.scenes = scn; espDbg.boxes = boxn
+		end)
+		task.spawn(function()
+			while espAlive() do
+				task.wait(3)
+				local cfg = espCfg()
+				if cfg.Enabled and cfg.ShowNPCs then
+					local list = {}
+					pcall(function()
+						for _, d in ipairs(workspace:GetDescendants()) do
+							if d:IsA("Model") and not Players:GetPlayerFromCharacter(d) then
+								local hum = d:FindFirstChildOfClass("Humanoid")
+								if hum and d:FindFirstChild("HumanoidRootPart") then
+									list[#list + 1] = d
+									if #list >= 80 then break end
+								end
+							end
+						end
+					end)
+					espNpcCache = list
+				elseif #espNpcCache > 0 then
+					espNpcCache = {}
+				end
+			end
+		end)
+		if getgenv then
+			getgenv().__WU_ESP_CLEANUP = function()
+				espStop()
+				if getgenv().__WU_ESP_GEN == ESP_GEN then getgenv().__WU_ESP_GEN = ESP_GEN + 1 end
+			end
+		end
+		end
+		__wuEspNew()
+		end
+
 		--// ==================================================
 		--// 5. HOOKS E LOOPS (COM BULLET TELEPORT)
 		--// ==================================================
@@ -2451,35 +3857,7 @@ do
 		    UpdateHighlight()
 		end)
 		
-		-- ESP LOOPS & EVENTOS INICIAIS
-		scanWorkspace()
-		Players.PlayerAdded:Connect(function(plr)
-		    plr.CharacterAdded:Connect(function(char)
-		        task.wait(1)
-		        local hum, root = getCharacterHumanoid(char)
-		        if hum and root then createESP(char) end
-		    end)
-		end)
-		
-		for _, plr in pairs(Players:GetPlayers()) do
-		    plr.CharacterAdded:Connect(function(char)
-		        task.wait(1)
-		        local hum, root = getCharacterHumanoid(char)
-		        if hum and root then createESP(char) end
-		    end)
-		end
-		
-		workspace.DescendantAdded:Connect(function(obj)
-		    if obj:IsA("Model") then
-		        task.wait(0.2)
-		        local hum, root = getCharacterHumanoid(obj)
-		        if hum and root then
-		            local owner = getPlayerFromCharacterESP(obj)
-		            if not owner or owner == nil then createESP(obj) end
-		        end
-		    end
-		end)
-		RunService.RenderStepped:Connect(updateESP)
+		-- ESP update loop is started by the new ESP module above
 		
 		game:GetService("Players").PlayerRemoving:Connect(function(player)
 		    if player == LocalPlayer then CleanupUIOnly() end
@@ -2816,7 +4194,11 @@ do
 	end)
 
 	local function gset(k, v) _G[k] = v end
-	local function esp(k, v) local c = getgenv().ESP_Config; if type(c) == "table" then c[k] = v end end
+	local function esp(k, v)
+		local c = getgenv().ESP_Config
+		if type(c) == "table" then c[k] = v end
+		if Main and Main.espPreviewRefresh then pcall(Main.espPreviewRefresh) end
+	end
 	local selectedName = ""
 	local function playerNames()
 		local t = {}
@@ -2903,27 +4285,67 @@ do
 		enable = function() loadstring(game:HttpGet("https://raw.githubusercontent.com/freedom-gun/V3/main/Script.lua"))() end })
 
 	reg({
-		id = "esp_main", name = "启用透视", category = "视觉",
-		enable = function() esp("Enabled", true) end,
+		id = "esp_main", name = "启用透视", desc = "精美 ESP：边角框 / 血条 / 屏外箭头 / 距离渐变", category = "视觉", alwaysOnConfig = true,
+		enable = function(f)
+			esp("Enabled", true)
+			for k, v in pairs(f.Config) do esp(k, v) end
+		end,
 		disable = function() esp("Enabled", false) end,
-		config = { MaxDistance = 2500, ShowBox = true, ShowLine = true, ShowName = true, ShowDistance = true, ShowHPBar = true, ShowPlayers = true, ShowNPCs = true, TeamCheck = true },
+		config = {
+			MaxDistance = 2500, ShowPlayers = true, ShowNPCs = false, TeamCheck = true, UseTeamColor = true,
+			ShowBox = true, ShowCorners = true, ShowLine = true, ShowStick = true, ShowArrow = true, Gradient = true,
+			ShowName = true, ShowDistance = true, ShowHPBar = true, ShowHPText = true,
+			ShowEquippedItem = true, ShowInventory = false,
+			BoxThickness = 1, Opacity = 85,
+			NameTextSize = 14, DistanceTextSize = 12, ItemTextSize = 11, InventoryTextSize = 10,
+		},
 		settings = {
 			{ key = "MaxDistance", type = "slider", text = "最大显示距离", min = 100, max = 5000, default = 2500 },
+			{ key = "ShowPlayers", type = "toggle", text = "显示玩家", default = true },
+			{ key = "ShowNPCs", type = "toggle", text = "显示 NPC", default = false },
+			{ key = "TeamCheck", type = "toggle", text = "队友检测", default = true },
+			{ key = "UseTeamColor", type = "toggle", text = "使用队伍颜色", default = true },
 			{ key = "ShowBox", type = "toggle", text = "方框", default = true },
+			{ key = "ShowCorners", type = "toggle", text = "四角边角", default = true },
 			{ key = "ShowLine", type = "toggle", text = "轨迹线", default = true },
+			{ key = "ShowStick", type = "toggle", text = "中轴竖线", default = true },
+			{ key = "ShowArrow", type = "toggle", text = "屏外箭头", default = true },
+			{ key = "Gradient", type = "toggle", text = "距离渐变", default = true },
 			{ key = "ShowName", type = "toggle", text = "名称", default = true },
 			{ key = "ShowDistance", type = "toggle", text = "距离", default = true },
 			{ key = "ShowHPBar", type = "toggle", text = "血条", default = true },
-			{ key = "ShowPlayers", type = "toggle", text = "显示玩家", default = true },
-			{ key = "ShowNPCs", type = "toggle", text = "显示 NPC", default = true },
-			{ key = "TeamCheck", type = "toggle", text = "队友检测", default = true },
+			{ key = "ShowHPText", type = "toggle", text = "血量文字", default = true },
+			{ key = "ShowEquippedItem", type = "toggle", text = "显示装备", default = true },
+			{ key = "ShowInventory", type = "toggle", text = "显示背包", default = false },
+			{ key = "BoxThickness", type = "slider", text = "方框粗细", min = 1, max = 3, step = 1, default = 1 },
+			{ key = "Opacity", type = "slider", text = "不透明度", min = 30, max = 100, step = 1, default = 85 },
+			{ key = "NameTextSize", type = "slider", text = "名称字号", min = 10, max = 26, step = 1, default = 14 },
+			{ key = "DistanceTextSize", type = "slider", text = "距离字号", min = 10, max = 24, step = 1, default = 12 },
+			{ key = "ItemTextSize", type = "slider", text = "装备字号", min = 10, max = 22, step = 1, default = 11 },
 		},
-		onConfig = function(f, k, v) esp(k, v) end,
+		onConfig = function(f, k, v)
+			esp(k, v)
+			if Main and Main.espPreviewRefresh then pcall(Main.espPreviewRefresh) end
+		end,
 	})
 	reg({ id = "esp_equip", name = "显示装备", category = "视觉",
-		enable = function() esp("ShowEquippedItem", true) end, disable = function() esp("ShowEquippedItem", false) end })
+		enable = function()
+			local m = Features.byId["esp_main"]; if m then m.Config.ShowEquippedItem = true end
+			esp("ShowEquippedItem", true)
+		end,
+		disable = function()
+			local m = Features.byId["esp_main"]; if m then m.Config.ShowEquippedItem = false end
+			esp("ShowEquippedItem", false)
+		end })
 	reg({ id = "esp_stick", name = "骨骼透视", category = "视觉",
-		enable = function() esp("ShowStick", true) end, disable = function() esp("ShowStick", false) end })
+		enable = function()
+			local m = Features.byId["esp_main"]; if m then m.Config.ShowStick = true end
+			esp("ShowStick", true)
+		end,
+		disable = function()
+			local m = Features.byId["esp_main"]; if m then m.Config.ShowStick = false end
+			esp("ShowStick", false)
+		end })
 
 	reg({
 		id = "antikick", name = "Anti-Kick", category = "自动化",
@@ -3227,12 +4649,17 @@ Features.booting = false
 local Oasis = nil
 Main.blurSrc = { gate = false, ui = false }
 Main.ios = true
-Main.glassBlurOn = true
+Main.glassBlurOn = false
 Main.glassBlurSize = 5
 Main.glassRimOn = true
 Main.glassSweepOn = true
 Main.glassTextCrisp = false
 Main.animOn = true
+Main.uiKeys = { "glassBlurOn", "glassBlurSize", "glassRimOn", "glassSweepOn", "glassTextCrisp", "textScale", "boldOn", "sfxOn", "sfxVolume", "animOn" }
+function Main.keep()
+	for _, k in ipairs(Main.uiKeys) do Settings.ui[k] = Main[k] end
+	Settings.save()
+end
 
 -- 循环动画统一管理：交给引擎 Tween 播放（跟随刷新率，不再用定时循环逐帧改属性），
 -- 看不见（切页 / 收起窗口）或关闭「更多界面动画」时自动暂停
@@ -3292,45 +4719,39 @@ end
 function Main.applyPageColumns(tab, count)
 	local page = tab and tab.Page
 	if not page or not page.Columns or not page.Columns[1] or not page.Columns[2] then return end
-	if tab.WuCols == count then return end
-	tab.WuCols = count
-	local cols = page.Columns
 	local views = page.Views or {}
+	-- 卡片数量变了也要重排，不能只看列数
+	local sig = count .. ":" .. #views
+	if tab.WuCols == sig then return end
+	tab.WuCols = sig
+	local cols = page.Columns
+	local orderMap = {}
+	for i, m in ipairs(tab.Modules or {}) do orderMap[m] = i end
+	local list = {}
+	for _, v in ipairs(views) do list[#list + 1] = v end
+	table.sort(list, function(a, b) return (orderMap[a.Module] or 9999) < (orderMap[b.Module] or 9999) end)
+	local heights = { 0, 0 }
+	for i, v in ipairs(list) do
+		local target = 1
+		if count == 2 then
+			-- 按估算高度放进较矮的一列
+			local m = v.Module
+			target = heights[2] < heights[1] and 2 or 1
+			heights[target] += 60 + ((m.Expanded and m.Children) and #m.Children * 34 or 0)
+		end
+		v.Column = target
+		v.Card.Parent = cols[target]
+		v.Card.LayoutOrder = i
+	end
+	cols[1].Position = UDim2.new()
 	if count == 1 then
-		for _, v in ipairs(views) do
-			v._wuCol = v.Column
-			v._wuOrder = v.Card.LayoutOrder
-		end
-		local orderMap = {}
-		for i, m in ipairs(tab.Modules or {}) do orderMap[m] = i end
-		local list = {}
-		for _, v in ipairs(views) do list[#list + 1] = v end
-		table.sort(list, function(a, b)
-			local ia = orderMap[a.Module] or 9999
-			local ib = orderMap[b.Module] or 9999
-			if ia ~= ib then return ia < ib end
-			return (a._wuOrder or 0) < (b._wuOrder or 0)
-		end)
-		for i, v in ipairs(list) do
-			v.Column = 1
-			v.Card.Parent = cols[1]
-			v.Card.LayoutOrder = i
-		end
 		cols[1].Size = UDim2.fromScale(1, 1)
-		cols[1].Position = UDim2.new()
 		cols[2].Visible = false
 	else
 		cols[1].Size = UDim2.new(0.5, -5, 1, 0)
-		cols[1].Position = UDim2.new()
 		cols[2].Size = UDim2.new(0.5, -5, 1, 0)
 		cols[2].Position = UDim2.new(0.5, 5, 0, 0)
 		cols[2].Visible = true
-		for _, v in ipairs(views) do
-			local target = v._wuCol or 1
-			v.Column = target
-			v.Card.Parent = cols[target]
-			v.Card.LayoutOrder = v._wuOrder or 10000
-		end
 	end
 end
 
@@ -3361,6 +4782,7 @@ Main.langDict = {}
 -- 2.6.x：界面文案多语言字典（键为中文原文；@xxx 为长段落）
 Main.langDict = {}
 Main.langDict["en"] = {
+  ["趣味功能"] = "Fun",
   ["欢迎"] = "Welcome",
   ["基础功能"] = "Basic",
   ["移动功能"] = "Movement",
@@ -3379,7 +4801,7 @@ Main.langDict["en"] = {
   ["功能一览"] = "Features",
   ["使用提示"] = "Tips",
   ["更新说明"] = "Changelog",
-  ["2.6.3 更新"] = "2.6.3 Update",
+  ["2.7.3 更新"] = "2.7.3 Update",
   ["联系方式"] = "Contact",
   ["作者"] = "Author",
   ["Roblox 账号"] = "Roblox account",
@@ -3424,11 +4846,12 @@ Main.langDict["en"] = {
   ["音效音量"] = "SFX volume",
   ["像素字体"] = "Pixel font",
   ["@about"] = "Welcome to 巫 script — an all-in-one Roblox toolkit built on OasisUI. 9 themes, adjustable font, transparency, radius and animation speed; every module is off by default and can be enabled when needed.",
-  ["@features"] = "55+ features across 10 categories: Basic, Movement, Visuals, Combat, Automation, Utilities, Server, Standalone and Game Scripts. Every module is natively rewritten and tested; modules with settings expand extra options.",
-  ["@tips"] = "Press RightShift to show / hide the window, or tap the floating ball. In Settings you can switch 9 themes and fonts (including the pixel font) and tune transparency, radius and animation speed; your layout is saved automatically in the WuScript folder.",
-  ["@update"] = "2.6.3: welcome page pinned on top and opened by default; single-column layout — intro, W Logo, changelog and contact; only the optimized W Logo sticker is kept; new Profile tab (3D avatar / my profile / friends); adaptive columns when resizing; 7 languages and pixel font.",
+  ["@features"] = "70+ features across 11 categories: Basic, Movement, Visuals, Fun, Combat, Automation, Utilities, Server, Standalone, Game Scripts and Others. Modules with settings expand extra options.",
+  ["@tips"] = "Tap the slim white bar on the left edge to open the UI, press \"-\" to collapse it back; RightShift also toggles. In Settings you can switch 9 themes and fonts (including the pixel font) and tune transparency, radius and animation speed; your layout is saved automatically in the WuScript folder.",
+  ["@update"] = "2.7.3: opening now morphs the window smoothly out of the slim side bar and closing shrinks it back; the bar follows the theme accent with lower opacity (no gray outline).",
 }
 Main.langDict["th"] = {
+  ["趣味功能"] = "สนุก",
   ["欢迎"] = "ยินดีต้อนรับ",
   ["基础功能"] = "พื้นฐาน",
   ["移动功能"] = "การเคลื่อนที่",
@@ -3447,7 +4870,7 @@ Main.langDict["th"] = {
   ["功能一览"] = "ฟีเจอร์",
   ["使用提示"] = "คำแนะนำ",
   ["更新说明"] = "บันทึกการอัปเดต",
-  ["2.6.3 更新"] = "อัปเดต 2.6.3",
+  ["2.7.3 更新"] = "อัปเดต 2.7.3",
   ["联系方式"] = "ติดต่อ",
   ["作者"] = "ผู้พัฒนา",
   ["Roblox 账号"] = "บัญชี Roblox",
@@ -3492,11 +4915,12 @@ Main.langDict["th"] = {
   ["音效音量"] = "ระดับเสียง",
   ["像素字体"] = "ฟอนต์พิกเซล",
   ["@about"] = "ยินดีต้อนรับสู่ 巫 script — เครื่องมือ Roblox แบบครบวงจรที่สร้างบน OasisUI มี 9 ธีม ปรับฟอนต์ ความโปร่งใส มุมโค้ง และความเร็วแอนิเมชันได้ ทุกโมดูลปิดไว้โดยค่าเริ่มต้น เปิดเมื่อต้องการ",
-  ["@features"] = "ฟีเจอร์ 55+ รายการใน 10 หมวด: พื้นฐาน การเคลื่อนที่ ภาพ การต่อสู้ อัตโนมัติ เครื่องมือ เซิร์ฟเวอร์ โมดูลแยก และสคริปต์เกม ทุกโมดูลเขียนใหม่และทดสอบแล้ว โมดูลที่มีการตั้งค่าจะแสดงตัวเลือกเพิ่มเติม",
-  ["@tips"] = "กด RightShift เพื่อแสดง/ซ่อนหน้าต่าง หรือแตะลูกกลมลอย ในหน้าตั้งค่าสามารถสลับ 9 ธีมและฟอนต์ (รวมฟอนต์พิกเซล) ปรับความโปร่งใส มุมโค้ง และความเร็วแอนิเมชัน การตั้งค่าจะบันทึกอัตโนมัติในโฟลเดอร์ WuScript",
-  ["@update"] = "2.6.3: หน้าแรกอยู่บนสุดและเปิดอัตโนมัติ เลย์เอาต์คอลัมน์เดียว: แนะนำ → โลโก้ W → อัปเดตและติดต่อ เก็บเฉพาะสติกเกอร์ W Logo; เพิ่มแท็บของฉัน (ร่าง 3D / ข้อมูล / เพื่อน); คอลัมน์ปรับตามขนาดหน้าต่าง; 7 ภาษาและฟอนต์พิกเซล",
+  ["@features"] = "ฟีเจอร์ 70+ รายการใน 11 หมวด โมดูลที่มีการตั้งค่าสามารถกางออกเพื่อปรับได้",
+  ["@tips"] = "แตะแถบสีขาวด้านซ้ายเพื่อเปิด UI กด \"-\" เพื่อย่อกลับเป็นแถบ (RightShift ก็ใช้ได้) ในหน้าตั้งค่าสามารถสลับ 9 ธีมและฟอนต์ (รวมฟอนต์พิกเซล) ปรับความโปร่งใส มุมโค้ง และความเร็วแอนิเมชัน การตั้งค่าจะบันทึกอัตโนมัติในโฟลเดอร์ WuScript",
+  ["@update"] = "2.7.3: แอนิเมชันขยาย/ย่อหน้าต่างจากแถบด้านซ้ายแบบ morph นุ่มนวล เปลี่ยนสีแถบตามธีมและโปร่งใสขึ้น ไม่มีขอบเทา (แตะเพื่อเปิด UI กด \"-\" เพื่อย่อกลับ) แอนิเมชันเข้าหน้าต่างไวกว่าและมีชีวิตชีวา แก้ความเร็วแอนิเมชันธีมที่ช้าเกินไป",
 }
 Main.langDict["vi"] = {
+  ["趣味功能"] = "Giải trí",
   ["欢迎"] = "Chào mừng",
   ["基础功能"] = "Cơ bản",
   ["移动功能"] = "Di chuyển",
@@ -3515,7 +4939,7 @@ Main.langDict["vi"] = {
   ["功能一览"] = "Tính năng",
   ["使用提示"] = "Hướng dẫn",
   ["更新说明"] = "Cập nhật",
-  ["2.6.3 更新"] = "Cập nhật 2.6.3",
+  ["2.7.3 更新"] = "Cập nhật 2.7.3",
   ["联系方式"] = "Liên hệ",
   ["作者"] = "Tác giả",
   ["Roblox 账号"] = "Tài khoản Roblox",
@@ -3560,11 +4984,12 @@ Main.langDict["vi"] = {
   ["音效音量"] = "Âm lượng",
   ["像素字体"] = "Phông pixel",
   ["@about"] = "Chào mừng đến 巫 script — bộ công cụ Roblox tất cả trong một dựa trên OasisUI. 9 chủ đề, tùy chỉnh phông chữ, độ trong suốt, bo góc và tốc độ hoạt ảnh; mọi mô-đun mặc định tắt, bật khi cần.",
-  ["@features"] = "55+ tính năng trong 10 nhóm: Cơ bản, Di chuyển, Hình ảnh, Chiến đấu, Tự động, Tiện ích, Máy chủ, Dự án riêng và Script game. Mọi mô-đun đều được viết lại và kiểm thử; mô-đun có cài đặt sẽ mở thêm tùy chọn.",
-  ["@tips"] = "Nhấn RightShift để ẩn/hiện cửa sổ, hoặc chạm quả bóng nổi. Trong Cài đặt có thể đổi 9 chủ đề và phông chữ (gồm phông pixel), chỉnh độ trong suốt, bo góc và tốc độ hoạt ảnh; cấu hình tự lưu vào thư mục WuScript.",
-  ["@update"] = "2.6.3: trang chào mừng đặt trên cùng và mở mặc định; bố cục một cột — giới thiệu, W Logo, cập nhật và liên hệ; chỉ giữ sticker W Logo đã tối ưu; thêm tab Của tôi (3D / thông tin / bạn bè); cột tự thích ứng khi đổi kích thước; 7 ngôn ngữ và phông pixel.",
+  ["@features"] = "70+ tính năng trong 11 nhóm; mô-đun có cài đặt có thể mở ra để tinh chỉnh.",
+  ["@tips"] = "Chạm thanh trắng mảnh bên trái để mở UI, nhấn \"-\" để thu về thanh (RightShift cũng được). Trong Cài đặt có thể đổi 9 chủ đề và phông chữ (gồm phông pixel), chỉnh độ trong suốt, bo góc và tốc độ hoạt ảnh; cấu hình tự lưu vào thư mục WuScript.",
+  ["@update"] = "2.7.3: hiệu ứng mở/thu gọn cửa sổ morph mượt từ thanh bên trái, thanh đổi theo màu chủ đề và trong hơn, bỏ viền xám (chạm để mở UI, nhấn \"-\" để thu lại); hiệu ứng vào giao diện nhanh và sinh động hơn; sửa tốc độ hoạt ảnh theme quá chậm.",
 }
 Main.langDict["ja"] = {
+  ["趣味功能"] = "お楽しみ",
   ["欢迎"] = "ホーム",
   ["基础功能"] = "基本機能",
   ["移动功能"] = "移動",
@@ -3583,7 +5008,7 @@ Main.langDict["ja"] = {
   ["功能一览"] = "機能一覧",
   ["使用提示"] = "使い方",
   ["更新说明"] = "更新履歴",
-  ["2.6.3 更新"] = "2.6.3 更新",
+  ["2.7.3 更新"] = "2.7.3 更新",
   ["联系方式"] = "お問い合わせ",
   ["作者"] = "作者",
   ["Roblox 账号"] = "Roblox アカウント",
@@ -3628,11 +5053,12 @@ Main.langDict["ja"] = {
   ["音效音量"] = "効果音の音量",
   ["像素字体"] = "ピクセルフォント",
   ["@about"] = "巫 script へようこそ — OasisUI をベースにした Roblox のオールインワンツールです。9 種類のテーマ、フォント・透明度・角丸・アニメーション速度を調整可能。すべてのモジュールは初期状態でオフ、必要な時にオンにできます。",
-  ["@features"] = "10 カテゴリ・55 以上の機能を搭載：基本、移動、視覚、戦闘、自動化、ツール、サーバー、独立項目、ゲームスクリプト。すべてのモジュールはネイティブに書き直しテスト済み。設定のあるモジュールは追加オプションを展開します。",
-  ["@tips"] = "RightShift でウィンドウを表示/非表示、または画面上のフローティングボールをタップ。設定で 9 テーマとフォント（ピクセルフォント含む）を切替、透明度・角丸・アニメーション速度を調整できます。設定は WuScript フォルダに自動保存されます。",
-  ["@update"] = "2.6.3: ホームを最上部に固定し起動時に表示。単一カラム構成（紹介 → W ロゴ → 更新・連絡先）。最適化した W ロゴステッカーのみ残しました。「マイページ」タブ（3D アバター / プロフィール / フレンド）を追加。ウィンドウの大きさで列数が自動調整。7 言語とピクセルフォントに対応。",
+  ["@features"] = "11 カテゴリ・70 以上の機能を搭載。設定のあるモジュールは展開して調整できます。",
+  ["@tips"] = "左端の細い白いバーをタップで UI 展開、\"-\" でバーに収納（RightShift も切替可）。設定で 9 テーマとフォント（ピクセルフォント含む）を切替、透明度・角丸・アニメーション速度を調整できます。設定は WuScript フォルダに自動保存されます。",
+  ["@update"] = "2.7.3: 左端のバーからウィンドウが滑らかにモーフ展開し、閉じるとバーへ縮小。バーはテーマアクセント色に追従し薄めの不透明度に（灰色の枠を削除）（タップで UI 展開、\"-\" でバーに収納）。より軽快で弾むような登場アニメーションに改善。テーマのアニメーション速度が遅すぎる問題を修正。",
 }
 Main.langDict["ko"] = {
+  ["趣味功能"] = "재미",
   ["欢迎"] = "환영",
   ["基础功能"] = "기본 기능",
   ["移动功能"] = "이동",
@@ -3651,7 +5077,7 @@ Main.langDict["ko"] = {
   ["功能一览"] = "기능 목록",
   ["使用提示"] = "사용 팁",
   ["更新说明"] = "업데이트 내역",
-  ["2.6.3 更新"] = "2.6.3 업데이트",
+  ["2.7.3 更新"] = "2.7.3 업데이트",
   ["联系方式"] = "연락처",
   ["作者"] = "제작자",
   ["Roblox 账号"] = "Roblox 계정",
@@ -3696,11 +5122,12 @@ Main.langDict["ko"] = {
   ["音效音量"] = "효과음 볼륨",
   ["像素字体"] = "픽셀 폰트",
   ["@about"] = "巫 script에 오신 것을 환영합니다 — OasisUI 기반의 Roblox 올인원 도구입니다. 9가지 테마, 글꼴·투명도·모서리·애니메이션 속도 조절 가능; 모든 모듈은 기본적으로 꺼져 있으며 필요할 때 켜면 됩니다.",
-  ["@features"] = "10개 카테고리 55개 이상 기능: 기본, 이동, 시각, 전투, 자동화, 유틸리티, 서버, 독립 프로젝트, 게임 스크립트. 모든 모듈은 네이티브로 재작성·검증되었고 설정이 있는 모듈은 추가 옵션을 펼칩니다.",
-  ["@tips"] = "RightShift로 창을 표시/숨기거나 화면의 플로팅 볼을 탭하세요. 설정에서 9가지 테마와 글꼴(픽셀 글꼴 포함)을 바꾸고 투명도·모서리·애니메이션 속도를 조절할 수 있으며, 설정은 WuScript 폴더에 자동 저장됩니다.",
-  ["@update"] = "2.6.3: 환영 페이지를 최상단에 고정하고 기본으로 열기; 단일 컬럼 레이아웃 — 소개 → W 로고 → 업데이트·연락처; 최적화된 W 로고 스티커만 유지; '내 정보' 탭 추가(3D 아바타 / 내 정보 / 친구); 창 크기에 따라 컬럼 자동 조절; 7개 언어와 픽셀 글꼴 지원.",
+  ["@features"] = "11개 카테고리 70개 이상 기능. 설정이 있는 모듈은 펼쳐서 조정할 수 있습니다.",
+  ["@tips"] = "왼쪽 얇은 흰색 바를 탭해 UI를 열고 \"-\" 로 접으세요(RightShift도 가능). 설정에서 9가지 테마와 글꼴(픽셀 글꼴 포함)을 바꾸고 투명도·모서리·애니메이션 속도를 조절할 수 있으며, 설정은 WuScript 폴더에 자동 저장됩니다.",
+  ["@update"] = "2.7.3: 왼쪽 바에서 창이 부드럽게 모프 확장되고 닫으면 다시 바으로 축소. 바는 테마 강조색을 따르며 더 투명하게(회색 테두리 제거)(탭하면 UI 확장, \"-\" 로 바에 접기). 더 빠르고 생동감 있는 등장 애니메이션. 테마 애니메이션 속도가 너무 느리던 문제 수정.",
 }
 Main.langDict["wy"] = {
+  ["趣味功能"] = "戲樂",
   ["欢迎"] = "迎",
   ["基础功能"] = "基本",
   ["移动功能"] = "行動",
@@ -3719,7 +5146,7 @@ Main.langDict["wy"] = {
   ["功能一览"] = "功能總覽",
   ["使用提示"] = "使用要訣",
   ["更新说明"] = "更新記",
-  ["2.6.3 更新"] = "2.6.3 更新",
+  ["2.7.3 更新"] = "2.7.3 更新",
   ["联系方式"] = "聯絡",
   ["作者"] = "作者",
   ["Roblox 账号"] = "Roblox 帳號",
@@ -3764,15 +5191,15 @@ Main.langDict["wy"] = {
   ["音效音量"] = "音之大小",
   ["像素字体"] = "像素字體",
   ["@about"] = "歡迎使用 巫 script，乃 Roblox 一體之器也。其面基於 OasisUI，備九套主題，字體、通透、圓角、動速皆可自調；諸功能模組皆默閉，需時而啟，安危可握。",
-  ["@features"] = "腳本內置五十五餘功能，分十類：基本、行動、觀視、戰、自動、器用、伺服、獨立、遊戲腳本。每項皆重寫而實測，帶設置者展其可調之參。",
-  ["@tips"] = "按 RightShift 以顯隱主窗，亦可點屏上懸球以開。設置中可易九套主題與字體（含像素字），調通透、圓角、動速；配置自存於 WuScript 之冊。",
-  ["@update"] = "2.6.3 更新：迎頁居首，開機即見；單列之局：上為介紹，中為 W 徽，下為更新與聯絡；唯留優化之 W 徽貼紙；增「吾身」一頁（三維形像、吾之資料、友朋）；窗之寬窄而列數自應；通七國之語，備像素字體。",
+  ["@features"] = "腳本內置七十餘功能，分十一類；帶設置者展其可調之參。",
+  ["@tips"] = "點左側白條展開界面，按「−」收歸白條（RightShift 亦可）。設置中可易九套主題與字體（含像素字），調通透、圓角、動速；配置自存於 WuScript 之冊。",
+  ["@update"] = "2.7.3 更新：展時窗口自左側長條平滑形變而開，收時緩緩縮歸長條；長條隨主題之色而稍透，去其灰邊。",
 }
 Main.langDict["zh"] = {
   ["@about"] = "欢迎使用 巫 script —— 一款面向 Roblox 的一体化辅助工具。界面基于 OasisUI 打造，支持 9 套主题以及字体、透明度、圆角、动画速度自由调节；所有功能模块默认关闭、按需开启，安全可控。",
-  ["@features"] = "脚本内置 55+ 个功能，覆盖 10 大分类：基础功能、移动功能、视觉、战斗、自动化、实用工具、服务器、独立项目与游戏脚本。每个功能都经过原生重写与实测，带设置项的功能会展开更多可调参数。",
-  ["@tips"] = "按 RightShift 显示或隐藏主窗口，也可以点击屏幕上的悬浮球打开界面。设置页可切换 9 套主题和字体（含像素字体），调整透明度、圆角与动画速度；配置自动保存到 WuScript 目录。",
-  ["@update"] = "2.6.3 更新：欢迎页置顶并默认打开；单列布局：上方介绍、中间 W Logo、下方更新说明与联系方式；只保留优化后的 W Logo 贴纸；新增「我的」页签（3D 形象 / 我的资料 / 好友）；支持窗口缩放自适应列数、7 种语言与像素字体。",
+  ["@features"] = "脚本内置 70+ 个功能，覆盖 11 大分类：基础功能、移动功能、视觉、趣味功能、战斗、自动化、实用工具、服务器、独立项目、游戏脚本与其他功能。带设置项的功能可展开调节参数。",
+  ["@tips"] = "点击左侧白色长条展开界面，按窗口「-」键收回白条（RightShift 也可切换）。设置页可切换 9 套主题和字体（含像素字体），调整透明度、圆角与动画速度；配置自动保存到 WuScript 目录。",
+  ["@update"] = "2.7.3 更新：展开时窗口从左侧长条平滑形变展开为主 UI，收缩时缓缓缩回长条；长条跟随主题色并降低不透明度（去掉灰色描边）；版本补丁。",
 }
 
 -- 设置页（OasisUI 自带文字）多语言：英文键 → 译文；en 直接用英文
@@ -4035,6 +5462,23 @@ Main.oasisI18nByLang = {}
 -- 2.6.x：功能名多语言字典
 Main.featDict = {}
 Main.featDict["en"] = {
+  ["表情动作"] = "Emotes",
+  ["坐下 / 起立"] = "Sit / Stand",
+  ["彩虹拖尾"] = "Rainbow Trail",
+  ["角色光效"] = "Character Glow",
+  ["画面滤镜"] = "Screen Filter",
+  ["时间调节"] = "Time of Day",
+  ["本地音乐"] = "Local Music",
+  ["按键与点击显示"] = "Keys & CPS Display",
+  ["手机 Shift Lock"] = "Mobile Shift Lock",
+  ["防虚空"] = "Anti-Void",
+  ["坐标与速度显示"] = "Position & Speed",
+  ["传送到路径点"] = "Teleport to Waypoint",
+  ["自由视角"] = "Freecam",
+  ["纯净画面"] = "Clean Screen",
+  ["休息提醒"] = "Break Reminder",
+  ["换一个服务器"] = "Server Hop",
+  ["进入人少的服务器"] = "Join Small Server",
   ["行走速度"] = "Walk Speed",
   ["跳跃高度"] = "Jump Height",
   ["重力"] = "Gravity",
@@ -4111,6 +5555,23 @@ Main.featDict["en"] = {
   ["离开同盟自动刷"] = "Leave Alliance Auto",
 }
 Main.featDict["th"] = {
+  ["表情动作"] = "ท่าทางและเต้น",
+  ["坐下 / 起立"] = "นั่ง / ยืน",
+  ["彩虹拖尾"] = "หางสีรุ้ง",
+  ["角色光效"] = "ออร่าตัวละคร",
+  ["画面滤镜"] = "ฟิลเตอร์ภาพ",
+  ["时间调节"] = "ปรับเวลาในเกม",
+  ["本地音乐"] = "เพลงส่วนตัว",
+  ["按键与点击显示"] = "แสดงปุ่มและ CPS",
+  ["手机 Shift Lock"] = "Shift Lock มือถือ",
+  ["防虚空"] = "กันตกแมพ",
+  ["坐标与速度显示"] = "พิกัดและความเร็ว",
+  ["传送到路径点"] = "วาร์ปไปจุดบันทึก",
+  ["自由视角"] = "กล้องอิสระ",
+  ["纯净画面"] = "ซ่อนหน้าจอเกม",
+  ["休息提醒"] = "เตือนให้พัก",
+  ["换一个服务器"] = "ย้ายเซิร์ฟเวอร์",
+  ["进入人少的服务器"] = "เข้าเซิร์ฟคนน้อย",
   ["行走速度"] = "ความเร็วเดิน",
   ["跳跃高度"] = "ความสูงกระโดด",
   ["重力"] = "แรงโน้มถ่วง",
@@ -4187,6 +5648,23 @@ Main.featDict["th"] = {
   ["离开同盟自动刷"] = "ออกจากพันธมิตรออโต้",
 }
 Main.featDict["vi"] = {
+  ["表情动作"] = "Biểu cảm & nhảy",
+  ["坐下 / 起立"] = "Ngồi / Đứng",
+  ["彩虹拖尾"] = "Vệt cầu vồng",
+  ["角色光效"] = "Hào quang nhân vật",
+  ["画面滤镜"] = "Bộ lọc hình ảnh",
+  ["时间调节"] = "Chỉnh thời gian",
+  ["本地音乐"] = "Nhạc riêng",
+  ["按键与点击显示"] = "Hiển thị phím & CPS",
+  ["手机 Shift Lock"] = "Shift Lock di động",
+  ["防虚空"] = "Chống rơi vực",
+  ["坐标与速度显示"] = "Tọa độ & tốc độ",
+  ["传送到路径点"] = "Dịch chuyển tới điểm lưu",
+  ["自由视角"] = "Camera tự do",
+  ["纯净画面"] = "Màn hình sạch",
+  ["休息提醒"] = "Nhắc nghỉ ngơi",
+  ["换一个服务器"] = "Đổi máy chủ",
+  ["进入人少的服务器"] = "Vào máy chủ ít người",
   ["行走速度"] = "Tốc độ đi",
   ["跳跃高度"] = "Độ cao nhảy",
   ["重力"] = "Trọng lực",
@@ -4263,6 +5741,23 @@ Main.featDict["vi"] = {
   ["离开同盟自动刷"] = "Tự động rời liên minh",
 }
 Main.featDict["ja"] = {
+  ["表情动作"] = "エモート",
+  ["坐下 / 起立"] = "座る / 立つ",
+  ["彩虹拖尾"] = "虹色トレイル",
+  ["角色光效"] = "キャラの光",
+  ["画面滤镜"] = "画面フィルター",
+  ["时间调节"] = "時刻の調整",
+  ["本地音乐"] = "ローカル音楽",
+  ["按键与点击显示"] = "キー・CPS 表示",
+  ["手机 Shift Lock"] = "モバイル Shift Lock",
+  ["防虚空"] = "落下防止",
+  ["坐标与速度显示"] = "座標と速度",
+  ["传送到路径点"] = "地点へテレポート",
+  ["自由视角"] = "フリーカメラ",
+  ["纯净画面"] = "画面すっきり",
+  ["休息提醒"] = "休憩リマインダー",
+  ["换一个服务器"] = "サーバー移動",
+  ["进入人少的服务器"] = "少人数サーバーへ",
   ["行走速度"] = "歩行速度",
   ["跳跃高度"] = "ジャンプ力",
   ["重力"] = "重力",
@@ -4339,6 +5834,23 @@ Main.featDict["ja"] = {
   ["离开同盟自动刷"] = "同盟離脱自動",
 }
 Main.featDict["ko"] = {
+  ["表情动作"] = "감정표현",
+  ["坐下 / 起立"] = "앉기 / 일어서기",
+  ["彩虹拖尾"] = "무지개 잔상",
+  ["角色光效"] = "캐릭터 광채",
+  ["画面滤镜"] = "화면 필터",
+  ["时间调节"] = "시간 조절",
+  ["本地音乐"] = "나만의 음악",
+  ["按键与点击显示"] = "키·CPS 표시",
+  ["手机 Shift Lock"] = "모바일 Shift Lock",
+  ["防虚空"] = "낙사 방지",
+  ["坐标与速度显示"] = "좌표·속도 표시",
+  ["传送到路径点"] = "지점으로 순간이동",
+  ["自由视角"] = "자유 시점",
+  ["纯净画面"] = "깔끔한 화면",
+  ["休息提醒"] = "휴식 알림",
+  ["换一个服务器"] = "서버 변경",
+  ["进入人少的服务器"] = "인원 적은 서버",
   ["行走速度"] = "이동 속도",
   ["跳跃高度"] = "점프 높이",
   ["重力"] = "중력",
@@ -4415,6 +5927,23 @@ Main.featDict["ko"] = {
   ["离开同盟自动刷"] = "동맹 탈퇴 자동",
 }
 Main.featDict["wy"] = {
+  ["表情动作"] = "舞姿表情",
+  ["坐下 / 起立"] = "坐起",
+  ["彩虹拖尾"] = "虹尾",
+  ["角色光效"] = "身放光華",
+  ["画面滤镜"] = "畫面濾色",
+  ["时间调节"] = "改天時",
+  ["本地音乐"] = "獨享之樂",
+  ["按键与点击显示"] = "顯按鍵與連點",
+  ["手机 Shift Lock"] = "手機鎖向",
+  ["防虚空"] = "免墜虛空",
+  ["坐标与速度显示"] = "顯方位與速",
+  ["传送到路径点"] = "瞬至舊地",
+  ["自由视角"] = "神遊視角",
+  ["纯净画面"] = "淨屏",
+  ["休息提醒"] = "勸歇",
+  ["换一个服务器"] = "易伺服",
+  ["进入人少的服务器"] = "入人稀之伺服",
   ["行走速度"] = "行速",
   ["跳跃高度"] = "躍高",
   ["重力"] = "重力",
@@ -4599,7 +6128,7 @@ Main.sfxPalette = {
 	tab       = { id = "rbxassetid://6895079853", vol = 1.05, speed = 1.08, decay = 1.9, high = -2, mid = 0, low = -4, wet = -4 },
 	on        = { id = "rbxassetid://6895079853", vol = 1.15, speed = 1.18, decay = 1.9, high = -2, mid = 0, low = -4, wet = -4, harmony = 1.48, hDelay = 0.06, hVol = 0.65 },
 	off       = { id = "rbxassetid://6895079853", vol = 1.00, speed = 0.84, decay = 1.6, high = -3, mid = 0, low = -3, wet = -4 },
-	open      = { id = "rbxassetid://6895079853", vol = 1.05, speed = 0.92, decay = 2.2, high = -3, mid = 0, low = -4, wet = -3 },
+	open      = { id = "rbxassetid://9126084874", vol = 1.20, speed = 0.90, decay = 2.2, high = -3, mid = 0, low = -4, wet = -3 },
 	ballOpen  = { id = "rbxassetid://9126084874", vol = 1.35, speed = 1.0,  decay = 1.8, high = -1, mid = 0, low = -2, wet = -6 },
 	ballClose = { id = "rbxassetid://6895079853", vol = 1.10, speed = 1.02, decay = 2.1, high = -3, mid = 0, low = -4, wet = -4, harmony = 0.78, hDelay = 0.07, hVol = 0.65 },
 	success   = { id = "rbxassetid://6895079853", vol = 1.20, speed = 1.00, decay = 2.5, high = -2, mid = 0, low = -4, wet = -3, harmony = 1.25, hDelay = 0.06, hVol = 0.70 },
@@ -4692,11 +6221,10 @@ function Main.bindGlobalUiSfx(gui)
 		obj:SetAttribute("WuSfxHooked", true)
 		obj.Activated:Connect(function()
 			if not Main.alive or not Main.sfxOn then return end
-			if isSidebarBtn(obj) then
-				Main.playSfx("tab")
+			local side = isSidebarBtn(obj)
+			task.delay(0.02, function() if Main.alive then Main.playSfx(side and "tab" or "click") end end)
+			if side then
 				task.delay(0.15, function() if Main.alive then local _g = Main.oasisGui or Main.findOasisGui() pcall(Main.enhanceExpandChevrons, _g) pcall(Main.fixSectionBorders, _g) end end)
-			else
-				Main.playSfx("click")
 			end
 		end)
 	end
@@ -4995,6 +6523,28 @@ local function styleOasisText(o)
 	end
 end
 
+-- 统一主面板底色：把主题的横向双色渐变改成同色系微弱上下渐变，避免半边发灰半边发黑
+function Main.unifyWindowBg(panel)
+	panel = panel or Main.oasisPanel
+	if not panel or not panel.Parent then return end
+	local T = Oasis and Oasis.Theme and Oasis.Theme.Current
+	local top = (T and T.Surface) or Color3.fromRGB(22, 28, 26)
+	local bot = (T and T.Background) or Color3.fromRGB(10, 14, 12)
+	local ok, g = pcall(function() return panel:FindFirstChildOfClass("UIGradient") end)
+	if ok and g then
+		pcall(function()
+			if g.Rotation ~= 90 then g.Rotation = 90 end
+			local kp = g.Color.Keypoints
+			if #kp ~= 2 or kp[1].Value ~= top or kp[2].Value ~= bot then
+				g.Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, top),
+					ColorSequenceKeypoint.new(1, bot),
+				})
+			end
+		end)
+	end
+end
+
 function Main.restyleOasis()
 	if not Main.oasisGui then return end
 	local T = Oasis and Oasis.Theme
@@ -5003,16 +6553,19 @@ function Main.restyleOasis()
 		-- 关闭加粗时让库按当前主题把字体刷回来（字体下拉修复）
 		if not Main.boldOn and T and T.Refresh then pcall(T.Refresh, d) end
 	end
+	pcall(Main.unifyWindowBg, Main.oasisPanel)
 	pcall(Main.fixLabelWidths)
 end
 
 function Main.setTextScale(v)
 	Main.textScale = clamp((tonumber(v) or 100) / 100, 0.85, 1.5)
+	Main.keep()
 	Main.restyleOasis()
 end
 
 function Main.setBold(v)
 	Main.boldOn = v and true or false
+	Main.keep()
 	Main.restyleOasis()
 end
 
@@ -5295,24 +6848,9 @@ end
 -- ---------- 首次强制应用默认视觉参数（90% / 95% / 90% / 20px） ----------
 function Main.applyDefaultPreset(gui, panel)
 	if not panel then return end
-	panel.BackgroundTransparency = 0.90
+	-- 透明度不在这里硬写，否则设置里的滑块盖不住
 	local cr = panel:FindFirstChildOfClass("UICorner")
 	if cr then cr.CornerRadius = UDim.new(0, 26) end
-	if gui then
-		for _, d in ipairs(gui:GetDescendants()) do
-			if d:IsA("Frame") and d ~= panel and d.Name ~= "WuGlassSheen" and d.Name ~= "WuGlassSweepClip" and d.Name ~= "WuGlassSweep" and d.Name ~= "WuBallGlassSheen" then
-				local c = d:FindFirstChildOfClass("UICorner")
-				if c and d.BackgroundTransparency > 0 and d.BackgroundTransparency < 0.99 then
-					local sx, sy = d.AbsoluteSize.X, d.AbsoluteSize.Y
-					if sx >= 160 and sy >= 60 then
-						d.BackgroundTransparency = math.max(d.BackgroundTransparency, 0.94)
-					elseif sx >= 60 and sy >= 24 and sy <= 48 then
-						d.BackgroundTransparency = math.max(d.BackgroundTransparency, 0.88)
-					end
-				end
-			end
-		end
-	end
 end
 
 -- ---------- Liquid Glass 融合增强层（非侵入式叠加在 OasisUI 之上，保留全部原生功能） ----------
@@ -5333,9 +6871,9 @@ Main.findOasisGui = findOasisGui
 
 local function findMainPanel(gui)
 	if not gui then return nil end
-	-- 优先取 OasisUI 的窗口根节点（Name = "Window"），避免把超长卡片误当主面板
+	-- 优先取 OasisUI 的窗口根节点（Name = "Window"）；隐藏状态也选它，避免误选内部卡片
 	for _, d in ipairs(gui:GetDescendants()) do
-		if d:IsA("Frame") and d.Name == "Window" and d.Visible then return d end
+		if d:IsA("Frame") and d.Name == "Window" then return d end
 	end
 	local best, bestArea = nil, 0
 	for _, d in ipairs(gui:GetDescendants()) do
@@ -5480,11 +7018,13 @@ end
 
 
 -- 2.6.x：中文等宽字符的标题宽度修正（库用 GetTextBoundsAsync 测宽，CJK 会被低估导致显示「高...」）
-local function cjkTextWidth(text, size)
+local function cjkTextWidth(text, size, pixel)
 	local w = 0
 	for _, cp in utf8.codes(text) do
 		if cp > 255 then
-			w += size * 1.02
+			w += size * 1.08
+		elseif pixel or (cp >= 65 and cp <= 90) then
+			w += size * (pixel and 1.0 or 0.74)
 		else
 			w += size * 0.62
 		end
@@ -5500,7 +7040,7 @@ function Main.fixLabelWidths(gui)
 		if o.TextTruncate ~= Enum.TextTruncate.AtEnd then return end
 		local t = o.Text
 		if type(t) ~= "string" or #t == 0 then return end
-		local need = cjkTextWidth(t, o.TextSize or 13)
+		local need = cjkTextWidth(t, o.TextSize or 13, Main.isPixelFontObj(o))
 		local con = o:FindFirstChildOfClass("UISizeConstraint")
 		if con then
 			-- 标题标签自带 UISizeConstraint(MaxSize 190)：抬高 MinSize.X，避免被 FitWidth 的异步测宽改回去
@@ -5515,7 +7055,161 @@ function Main.fixLabelWidths(gui)
 			end
 		end
 	end
-	for _, d in ipairs(gui:GetDescendants()) do pcall(fix, d) end
+	-- 库会在字体 / 字号 / 文字变化后重新测宽把标题改窄，所以每个标签都挂监听补回来（只加宽，不会死循环）
+	Main._widthHooked = Main._widthHooked or setmetatable({}, { __mode = "k" })
+	local function watch(o)
+		if not o:IsA("TextLabel") or Main._widthHooked[o] then return end
+		Main._widthHooked[o] = true
+		local function again() task.defer(function() if Main.alive then pcall(fix, o) end end) end
+		for _, prop in ipairs({ "Size", "Text", "TextSize", "FontFace" }) do
+			o:GetPropertyChangedSignal(prop):Connect(again)
+		end
+	end
+	for _, d in ipairs(gui:GetDescendants()) do pcall(watch, d) pcall(fix, d) end
+	if not Main._widthWatch then
+		Main._widthWatch = gui.DescendantAdded:Connect(function(d)
+			task.defer(function() if Main.alive then pcall(watch, d) pcall(fix, d) end end)
+		end)
+	end
+end
+
+-- 展开动画：功能逐个从稍大、透明的状态落到卡片上
+do
+	local origin = setmetatable({}, { __mode = "k" }) -- 记住原始透明度，动画中途重播也不会记错
+	local activeFade = setmetatable({}, { __mode = "k" }) -- 每个对象当前淡入 Tween，重播时先取消避免抖动
+	local activeScale = setmetatable({}, { __mode = "k" })
+
+	local function props(o)
+		local t = {}
+		if o:IsA("GuiObject") then t[#t + 1] = "BackgroundTransparency" end
+		if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then t[#t + 1] = "TextTransparency" end
+		if o:IsA("ImageLabel") or o:IsA("ImageButton") then t[#t + 1] = "ImageTransparency" end
+		if o:IsA("UIStroke") then t[#t + 1] = "Transparency" end
+		return t
+	end
+
+	local stamp = setmetatable({}, { __mode = "k" }) -- 只有最后一次动画负责清记录
+
+	local function place(row, delay, shallow)
+		local parts = { row }
+		for _, d in ipairs(shallow and row:GetChildren() or row:GetDescendants()) do
+			if not shallow or d:IsA("UIStroke") then parts[#parts + 1] = d end
+		end
+		local goals, mine = {}, {}
+		for _, o in ipairs(parts) do
+			local list = props(o)
+			if #list > 0 then
+				local saved = origin[o]
+				if not saved then
+					saved = {}
+					for _, p in ipairs(list) do saved[p] = o[p] end
+					origin[o] = saved
+				end
+				goals[o], stamp[o] = saved, mine
+				for p in pairs(saved) do o[p] = 1 end
+			end
+		end
+		-- 一个对象只有一个 UIScale 生效，库自己带的就不再加
+		local scale = row:FindFirstChild("WuPlaceScale")
+		if not scale and not shallow and not row:FindFirstChildOfClass("UIScale") then
+			scale = new("UIScale", { Name = "WuPlaceScale" }, row)
+		end
+		if scale then
+			local oldS = activeScale[scale]
+			if oldS then pcall(function() oldS:Cancel() end) end
+			activeScale[scale] = nil
+			scale.Scale = 0.90 -- 更明显的弹性浮出，配合快速曲线不拖沓
+		end
+		for o in pairs(goals) do
+			local oldT = activeFade[o]
+			if oldT then pcall(function() oldT:Cancel() end) end
+			activeFade[o] = nil
+		end
+		task.delay(delay, function()
+			if scale and scale.Parent then
+				local tw = TweenService:Create(scale, TweenInfo.new(0.30, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+				activeScale[scale] = tw
+				tw:Play()
+			end
+			for o, goal in pairs(goals) do
+				if stamp[o] == mine then
+					local tw = TweenService:Create(o, TweenInfo.new(0.20, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), goal)
+					activeFade[o] = tw
+					tw:Play()
+				end
+			end
+			task.delay(0.36, function()
+				for o in pairs(goals) do
+					if stamp[o] == mine then origin[o], stamp[o] = nil, nil end
+				end
+			end)
+		end)
+	end
+
+	local function rowsOf(card)
+		local rows = {}
+		local body = card:FindFirstChild("Body")
+		local options = body and body:FindFirstChild("Options")
+		if options then
+			for _, c in ipairs(options:GetChildren()) do
+				if c:IsA("GuiObject") and c.Visible then rows[#rows + 1] = c end
+			end
+			table.sort(rows, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+		end
+		return rows
+	end
+
+	function Main.playPlace(card)
+		if Main.animOn == false then return end
+		for i, row in ipairs(rowsOf(card)) do
+			pcall(place, row, 0.03 + math.min(i - 1, 14) * 0.018)
+		end
+	end
+
+	-- 切页 / 打开窗口：卡片底板淡入，标题和功能逐个轻轻浮出
+	function Main.playEntrance(pageFrame)
+		if Main.animOn == false or not pageFrame then return end
+		local step = 0
+		local function at() step += 1 return math.min(step - 1, 10) * 0.016 end
+		for _, col in ipairs(pageFrame:GetChildren()) do
+			if col:IsA("GuiObject") and col.Name:sub(1, 6) == "Column" and col.Visible then
+				local cards = {}
+				for _, c in ipairs(col:GetChildren()) do
+					if c:IsA("GuiObject") and c.Name == "Module" and c.Visible then cards[#cards + 1] = c end
+				end
+				table.sort(cards, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+				step = 0
+				for n, card in ipairs(cards) do
+					if n > 8 then break end
+					local d = at()
+					pcall(place, card, d, true)
+					local header = card:FindFirstChild("Header")
+					if header then pcall(place, header, d) end
+					local body = card:FindFirstChild("Body")
+					if body and body.Size.Y.Offset > 0 then
+						for _, row in ipairs(rowsOf(card)) do pcall(place, row, at()) end
+					end
+				end
+			end
+		end
+	end
+
+	function Main.hookExpand()
+		local w = Main.window
+		if not w then return end
+		for _, tab in ipairs(w.Tabs or {}) do
+			for _, m in ipairs(tab.Modules or {}) do
+				if not m._wuPlace and m.StateChanged then
+					m._wuPlace = true
+					m.StateChanged:Connect(function(what)
+						if what ~= "Expanded" or not m.Expanded or not Main.alive then return end
+						local view = tab.Page:Find(m)
+						if view then pcall(Main.playPlace, view.Card) end
+					end)
+				end
+			end
+		end
+	end
 end
 
 -- 2.6.x：多语言——设置页 i18n 重建 + 语言按钮 / 选择对话框
@@ -5727,33 +7421,6 @@ function Main.addLangButton(gui)
 	end)
 end
 
-function Main.playEntrance(pageFrame)
-	if Main.animOn == false or not pageFrame then return end
-	local i = 0
-	for _, col in ipairs(pageFrame:GetChildren()) do
-		if col:IsA("GuiObject") and string.sub(col.Name, 1, 6) == "Column" then
-			for _, card in ipairs(col:GetChildren()) do
-				if card:IsA("GuiObject") and card.Name == "Module" then
-					i += 1
-					local sc = card:FindFirstChild("WuEntranceScale")
-					-- 只给首屏前几张卡片做入场：缩放会让库每帧重新排版，卡片一多就掉帧
-					if i <= 6 then
-						if not sc then sc = new("UIScale", { Name = "WuEntranceScale", Scale = 1 }, card) end
-						sc.Scale = 0.96
-						task.delay((i - 1) * 0.03, function()
-							if sc.Parent then
-								TweenService:Create(sc, TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 }):Play()
-							end
-						end)
-					elseif sc then
-						sc.Scale = 1
-					end
-				end
-			end
-		end
-	end
-end
-
 function Main.setupEntranceAnims(gui)
 	if not gui or Main._entranceHooked then return end
 	Main._entranceHooked = true
@@ -5778,6 +7445,10 @@ function Main.enhanceOasis()
 		end
 		if not gui or not Main.alive then return end
 		Main.oasisGui = gui
+		pcall(Main.applySnappyTheme)
+		pcall(Main.removeOasisBall)
+		pcall(Main.hookMinimize)
+		pcall(Main.hookExpand)
 		pcall(Main.bindGlobalUiSfx, gui)
 		task.delay(0.2, function() if Main.alive then pcall(Main.decorateProjectDots) pcall(Main.fixSectionBorders, Main.oasisGui or findOasisGui()) end end)
 		task.delay(0.22, function()
@@ -5792,6 +7463,8 @@ function Main.enhanceOasis()
 		local panel = findMainPanel(gui)
 		if not panel then return end
 		Main.oasisPanel = panel
+		pcall(Main.unifyWindowBg, panel)
+		pcall(Main.setupSideBar, panel)
 
 		-- 细亮高光渐变边框（斜向高光，模拟真实玻璃折射边缘）
 		if Main.glassRimOn then
@@ -5856,6 +7529,19 @@ function Main.enhanceOasis()
 
 		-- 2.6.x：页面切换时的卡片入场动画（错峰缩放淡入）
 		Main.setupEntranceAnims(gui)
+		local function replay(target)
+			if not target then return end
+			target:GetPropertyChangedSignal("Visible"):Connect(function()
+				if not target.Visible or not Main.alive then return end
+				task.defer(function()
+					for _, d in ipairs(gui:GetDescendants()) do
+						if d:IsA("Frame") and d.Name == "Page" and d.Visible then Main.playEntrance(d) end
+					end
+				end)
+			end)
+		end
+		replay(panel)
+		replay(Main.window and Main.window.Content)
 
 		-- 2.6.x：箭头放大、触屏兜底点击、语言按钮、窗口缩放自适应列数
 		pcall(Main.enhanceControls, gui)
@@ -5873,6 +7559,9 @@ function Main.enhanceOasis()
 		task.spawn(function()
 			while Main.alive do
 				task.wait(1.5)
+				pcall(Main.hookExpand)
+				pcall(Main.unifyWindowBg, panel)
+				pcall(Main.adaptiveColumns, true)
 				for _, d in ipairs(Main._dynDD or {}) do
 					pcall(function()
 						local vals = d.get()
@@ -6207,6 +7896,7 @@ local function addSettings(mod, f)
 					Flag = flag,
 					Callback = function(v) playToggleSfx(v) f:SetConfig(d.key, v) end,
 				})
+				if el then f.dd = f.dd or {} f.dd[d.key] = el end
 				if dynamic and el then
 					Main._dynDD = Main._dynDD or {}
 					table.insert(Main._dynDD, { el = el, get = resolveVals, sig = table.concat(vals, "|") })
@@ -6244,6 +7934,9 @@ function Main.addFeatureCard(tab, f)
 		f:Watch(function() setElem(mod, f.Enabled) end)
 		f.ctl = mod
 		Main.langReg(f.Name, function(t) pcall(mod.SetTitle, mod, t) end)
+		if f.id == "esp_main" and Main.attachEsp2DPreview then
+			pcall(Main.attachEsp2DPreview, mod)
+		end
 		if hasSettings(f) then addSettings(mod, f) end
 		return mod
 	else
@@ -6450,42 +8143,45 @@ end
 function Main.decorateProjectDots()
 	local gui = Main.oasisGui or findOasisGui()
 	if not gui or not Main._projectBtnEntries then return end
-	local function findBtnForTitle(target)
-		for _, d in ipairs(gui:GetDescendants()) do
-			if d:IsA("TextLabel") and d.Text == target then
-				local p = d.Parent
-				for _ = 1, 4 do
-					if not p then break end
-					if p:IsA("GuiButton") then return p end
-					if p:IsA("Frame") and p.AbsoluteSize.Y >= 28 and p.AbsoluteSize.Y <= 72 and p.AbsoluteSize.X >= 120 then
-						return p
-					end
-					p = p.Parent
-				end
+	-- 用按钮当前的标题匹配（切换语言后也对得上），搜索 / 收藏里重复出现的同名按钮一起挂
+	local want = {}
+	for _, entry in ipairs(Main._projectBtnEntries) do
+		want[entry.label] = entry
+		if entry.btn and entry.btn.Title then want[entry.btn.Title] = entry end
+	end
+	for _, d in ipairs(gui:GetDescendants()) do
+		if d:IsA("TextLabel") then
+			local entry = want[d.Text]
+			local holder = entry and d.Parent
+			if holder and holder:IsA("GuiButton") and not holder:FindFirstChild("WuProjectStatusDot") then
+				local meta = entry.meta
+				-- 按钮内部是横向排版，小球排在文字左侧
+				local dot = new("Frame", {
+					Name = "WuProjectStatusDot",
+					Size = UDim2.fromOffset(10, 10),
+					BackgroundColor3 = meta.color,
+					BorderSizePixel = 0,
+					LayoutOrder = 0,
+					ZIndex = (holder.ZIndex or 1) + 4,
+				}, holder)
+				corner(dot, 999)
+				new("UIStroke", { Color = meta.stroke, Transparency = meta.strokeTrans, Thickness = 1.25 }, dot)
 			end
 		end
-		return nil
 	end
-	for _, entry in ipairs(Main._projectBtnEntries) do
-		local holder = findBtnForTitle(entry.label)
-		if holder and holder.Parent and not holder:FindFirstChild("WuProjectStatusDot") then
-			local meta = entry.meta
-			local dot = new("Frame", {
-				Name = "WuProjectStatusDot",
-				AnchorPoint = Vector2.new(1, 0.5),
-				Position = UDim2.new(1, -34, 0.5, 0),
-				Size = UDim2.fromOffset(10, 10),
-				BackgroundColor3 = meta.color,
-				BorderSizePixel = 0,
-				ZIndex = (holder.ZIndex or 1) + 4,
-			}, holder)
-			corner(dot, 999)
-			new("UIStroke", {
-				Color = meta.stroke,
-				Transparency = meta.strokeTrans,
-				Thickness = 1.25,
-			}, dot)
-		end
+	-- 之后新生成的按钮（懒加载页面、搜索结果）自动补挂
+	if not Main._dotWatch then
+		pcall(function()
+			Main._dotWatch = gui.DescendantAdded:Connect(function(d)
+				if Main._dotQueued or not d:IsA("TextLabel") then return end
+				if not (d.Parent and d.Parent.Name == "Button") then return end
+				Main._dotQueued = true
+				task.delay(0.15, function()
+					Main._dotQueued = false
+					if Main.alive then pcall(Main.decorateProjectDots) end
+				end)
+			end)
+		end)
 	end
 
 	-- 把「状态说明」右侧替换为真正带颜色的 3 颗圆球图例（绿 / 黄 / 黑），并隐藏原文字防止重叠
@@ -6594,6 +8290,608 @@ function Main.fixSectionBorders(gui)
 	end
 end
 
+-- ---------- 左侧主题色长条：替代悬浮球，点击展开 UI，窗口“−”收缩回长条 ----------
+function Main.removeOasisBall()
+	local w = Main.window
+	if w and w.Overlays and w.Overlays.Mobile then
+		local btn = w.Overlays.Mobile
+		pcall(function() btn.Visible = false end)
+		pcall(function() btn:Destroy() end)
+		w.Overlays.Mobile = nil
+	end
+end
+
+function Main.applySnappyTheme()
+	local T = Oasis and Oasis.Theme
+	if not (T and T.Current) then return end
+	local spd = tonumber(T.Current.AnimSpeed) or 1
+	if spd < 1 then
+		if type(T.Set) == "function" then pcall(T.Set, { AnimSpeed = 1.25, AnimationSpeed = 1.25 }) end
+		if T.Current then
+			if (tonumber(T.Current.AnimSpeed) or 1) < 1 then T.Current.AnimSpeed = 1.25 end
+			T.Current.AnimationSpeed = 1.25
+		end
+	end
+end
+
+function Main.refreshSideBarColor()
+	local sb = Main.sideBar
+	if not sb then return end
+	local T = Oasis and Oasis.Theme and Oasis.Theme.Current
+	local accent = T and (T.Accent or T.AccentAlt) or Color3.fromRGB(0, 229, 255)
+	if typeof(accent) ~= "Color3" then accent = Color3.fromRGB(0, 229, 255) end
+	sb.accent = accent
+	if sb.bar then sb.bar.BackgroundColor3 = accent end
+	if sb.glow then sb.glow.BackgroundColor3 = accent end
+end
+
+local function morphAccent()
+	local T = Oasis and Oasis.Theme and Oasis.Theme.Current
+	local accent = T and (T.Accent or T.AccentAlt) or Color3.fromRGB(0, 229, 255)
+	if typeof(accent) ~= "Color3" then accent = Color3.fromRGB(0, 229, 255) end
+	return accent
+end
+
+-- ---------- 长条 ⇄ 窗口：弹簧液态形变（中途可反向） ----------
+do
+	local BAR_W, BAR_H = 5, 112
+
+	-- 弹簧进度曲线（闭式解）：damp<1 略带回弹，resp 越小越快
+	local function spring(t, damp, resp)
+		if t <= 0 then return 0 end
+		local w = 2 * math.pi / resp
+		if damp >= 1 then return 1 - math.exp(-w * t) * (1 + w * t) end
+		local wd = w * math.sqrt(1 - damp * damp)
+		return 1 - math.exp(-damp * w * t) * (math.cos(wd * t) + damp * w / wd * math.sin(wd * t))
+	end
+	local function mix(a, b, p) return a + (b - a) * p end
+	local function clamp01(v) return math.clamp(v, 0, 1) end
+
+	-- 长条当前的中心与尺寸（按压中的形状也算，展开时无缝接上）
+	local function barRect()
+		local sb = Main.sideBar
+		local w = Main.window
+		local layer = w and w.Root and w.Root.Parent
+		local bounds = layer and layer.AbsoluteSize or Vector2.new(800, 400)
+		local origin = layer and layer.AbsolutePosition or Vector2.new(0, 0)
+		if sb and sb.bar and sb.gui and sb.gui.Enabled then
+			local ok, c, s = pcall(function()
+				local s = sb.bar.AbsoluteSize
+				local c = sb.bar.AbsolutePosition + s * 0.5 - origin
+				if c.X >= 0 and c.X <= 90 and c.Y >= 0 and c.Y <= bounds.Y then return c, s end
+				return nil
+			end)
+			if ok and c then return c, s end
+		end
+		local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or bounds
+		return Vector2.new(4.5 - origin.X, bounds.Y - vp.Y * 0.5 - origin.Y), Vector2.new(BAR_W, BAR_H)
+	end
+
+	local function ensureShell()
+		local m = Main._morph
+		if m and m.gui.Parent and m.shell.Parent then return m end
+		local gui = new("ScreenGui", {
+			Name = "WuScriptMorph",
+			ResetOnSpawn = false,
+			IgnoreGuiInset = false,
+			DisplayOrder = 1002,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+			Enabled = false,
+		})
+		pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+		gui.Parent = UI.guiParent()
+		local shell = new("Frame", {
+			Name = "Shell",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BorderSizePixel = 0,
+			ClipsDescendants = true,
+			Visible = false,
+			Active = false,
+		}, gui)
+		local cr = new("UICorner", { CornerRadius = UDim.new(0, 3) }, shell)
+		local fill = new("UIGradient", { Rotation = 90 }, shell)
+		local rim = new("UIStroke", {
+			Color = Color3.new(1, 1, 1),
+			Thickness = 1.25,
+			Transparency = 1,
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		}, shell)
+		new("UIGradient", {
+			Rotation = 135,
+			Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0),
+				NumberSequenceKeypoint.new(0.35, 0.7),
+				NumberSequenceKeypoint.new(0.65, 0.75),
+				NumberSequenceKeypoint.new(1, 0.15),
+			}),
+		}, rim)
+		-- 飞行中居中的字标，落定时化进窗口内容
+		local mark = new("TextLabel", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(240, 30),
+			BackgroundTransparency = 1,
+			Text = Config.Name,
+			Font = Enum.Font.GothamBlack,
+			TextSize = 22,
+			TextColor3 = Color3.fromRGB(246, 250, 255),
+			TextTransparency = 1,
+		}, shell)
+		m = { gui = gui, shell = shell, cr = cr, fill = fill, rim = rim, mark = mark }
+		Main._morph, Main._morphGui = m, gui
+		return m
+	end
+
+	local function targetRect(w)
+		local root = w.Root
+		local px = root.AbsolutePosition.X + root.AbsoluteSize.X * 0.5
+		local py = root.AbsolutePosition.Y + root.AbsoluteSize.Y * 0.5
+		local sz = root.AbsoluteSize
+		local rad = 24
+		local ok, r = pcall(function()
+			local c = root:FindFirstChildOfClass("UICorner")
+			if c then
+				local u = c.CornerRadius
+				if u.Scale > 0 then return u.Scale * math.min(sz.X, sz.Y) end
+				return u.Offset * ((w.UIScale and w.UIScale.Scale) or 1)
+			end
+			return nil
+		end)
+		if ok and r and r > 0 then rad = r end
+		return Vector2.new(px, py), sz, rad
+	end
+
+	local function rimRest() return Main.glassRimOn and 0.45 or 1 end
+
+	-- st = { x, y, w, h, r, a 透明度, k 配色进度（0 强调色 → 1 窗口色） }
+	local function draw(m, st)
+		local accent = morphAccent()
+		local T = Oasis and Oasis.Theme and Oasis.Theme.Current
+		local top = (T and T.Surface) or Color3.fromRGB(22, 28, 26)
+		local bottom = (T and T.Background) or Color3.fromRGB(10, 14, 12)
+		local k = clamp01(st.k)
+		m.shell.Position = UDim2.fromOffset(st.x, st.y)
+		m.shell.Size = UDim2.fromOffset(st.w, st.h)
+		m.shell.BackgroundTransparency = st.a
+		m.cr.CornerRadius = UDim.new(0, math.max(0, math.min(st.r, st.w / 2, st.h / 2)))
+		m.fill.Color = ColorSequence.new(accent:Lerp(top, k), accent:Lerp(bottom, k))
+		-- 途中边缘最亮，落定后和窗口的玻璃描边一致
+		m.rim.Transparency = clamp01(mix(1, rimRest(), k) - 0.4 * math.sin(math.pi * k))
+		m.mark.TextTransparency = 1 - 0.9 * k * clamp01((st.w - 220) / 240)
+		Main._morphState = st
+	end
+
+	local function stopFlight()
+		if Main._morphConn then Main._morphConn:Disconnect() Main._morphConn = nil end
+	end
+
+	-- 宽、高、位置各用一根弹簧，错开一点点，形成“水滴舒展”的感觉
+	local function fly(m, from, to, s, token, done)
+		stopFlight()
+		local t0 = os.clock()
+		Main._morphConn = RunService.RenderStepped:Connect(function()
+			if Main._morphToken ~= token or not Main.alive then return end
+			local t = os.clock() - t0
+			if t >= s.time then
+				stopFlight()
+				draw(m, table.clone(to))
+				done()
+				return
+			end
+			local pw = spring(t, s.damp, s.w)
+			local ph = spring(t - s.hLag, s.damp, s.h)
+			local pp = spring(t - s.pLag, s.damp, s.p)
+			local c = clamp01(pw)
+			draw(m, {
+				x = mix(from.x, to.x, pp), y = mix(from.y, to.y, pp),
+				w = mix(from.w, to.w, pw), h = mix(from.h, to.h, ph),
+				r = mix(from.r, to.r, c) + s.bulge * math.sin(math.pi * c),
+				a = mix(from.a, to.a, c), k = mix(from.k, to.k, c),
+			})
+		end)
+	end
+
+	local function addTween(o, time, goal, style, dir)
+		local tw = TweenService:Create(o, TweenInfo.new(time, style or Enum.EasingStyle.Sine, dir or Enum.EasingDirection.Out), goal)
+		Main._shellTweens = Main._shellTweens or {}
+		Main._shellTweens[#Main._shellTweens + 1] = tw
+		tw:Play()
+	end
+
+	local function cancelTweens()
+		for _, tw in ipairs(Main._shellTweens or {}) do pcall(function() tw:Cancel() end) end
+		Main._shellTweens = {}
+	end
+
+	local function stopSlide(w)
+		if w._slideTween then pcall(function() w._slideTween:Cancel() end) w._slideTween = nil end
+	end
+
+	function Main._morphCancel()
+		Main._morphToken = (Main._morphToken or 0) + 1
+		stopFlight()
+		cancelTweens()
+		Main._morphBusy, Main._morphDir = false, nil
+		if Main._morphGui then Main._morphGui.Enabled = false end
+		if Main._morph then Main._morph.shell.Visible = false end
+		local w = Main.window
+		local geom = Main._geom
+		if w and w.Root and geom then
+			w.Root.AnchorPoint = geom.anchor
+			if w.UIScale and geom.uiscale then w.UIScale.Scale = geom.uiscale end
+		end
+	end
+
+	-- 开始一段新形变；返回值里的 cur 是飞行中被打断时的当前形状
+	local function begin(dir)
+		local w = Main.window
+		local root, sc = w.Root, w.UIScale
+		if not Main._morphBusy or not Main._geom then
+			Main._geom = { anchor = root.AnchorPoint, uiscale = sc and sc.Scale or 1 }
+		end
+		local m = ensureShell()
+		local cur = (Main._morphBusy and m.shell.Visible and not root.Visible) and Main._morphState or nil
+		Main._morphToken = (Main._morphToken or 0) + 1
+		stopFlight()
+		cancelTweens()
+		Main._morphBusy, Main._morphDir = true, dir
+		return w, root, sc, Main._geom, m, cur, Main._morphToken
+	end
+
+	local function settle(token, open)
+		if Main._morphToken ~= token or not Main.alive then return end
+		local w, m, geom = Main.window, Main._morph, Main._geom
+		local root, sc = w.Root, w.UIScale
+		m.shell.Visible = false
+		m.gui.Enabled = false
+		Main._morphBusy, Main._morphDir = false, nil
+		root.AnchorPoint = geom.anchor
+		if sc then sc.Scale = geom.uiscale end
+		root.Visible = open and w.Visible or false
+		cancelTweens()
+	end
+
+	function Main.morphOpen()
+		local w = Main.window
+		if not w or not w.Root then return end
+		if Main._morphBusy and Main._morphDir == "open" then return end
+		if w.Visible and not Main._morphBusy then return end
+		-- 收起刚开始（窗口还在）就反悔：直接还原，不从头飞一遍
+		local revert = Main._morphBusy and w.Root.Visible
+		local startC, startS = barRect() -- 必须在藏起长条之前读
+		local w2, root, sc, geom, m, cur, token = begin("open")
+		Main.playSfx("ballOpen")
+		Main.setSideBarVisible(false, true)
+		root.AnchorPoint = geom.anchor
+		if sc then sc.Scale = geom.uiscale end
+
+		local function reveal()
+			if Main._morphToken ~= token or not Main.alive then return end
+			Main._origSetVisible(w2, true)
+			stopSlide(w2)
+			root.AnchorPoint = geom.anchor
+			root.Visible = true
+			if sc then sc.Scale = geom.uiscale * 0.975 end
+			task.spawn(function()
+				-- 让库先排好版，淡出时才不掉帧
+				RunService.Heartbeat:Wait()
+				RunService.Heartbeat:Wait()
+				if Main._morphToken ~= token or not Main.alive then return end
+				addTween(m.shell, 0.28, { BackgroundTransparency = 1 })
+				addTween(m.rim, 0.28, { Transparency = 1 })
+				addTween(m.mark, 0.16, { TextTransparency = 1 })
+				if sc then addTween(sc, 0.42, { Scale = geom.uiscale }, Enum.EasingStyle.Quint) end
+				task.delay(0.44, settle, token, true)
+			end)
+		end
+
+		if revert then
+			Main._origSetVisible(w2, true)
+			stopSlide(w2)
+			settle(token, true)
+			return
+		end
+
+		local targetC, targetS, targetR = targetRect(w2)
+		local from = cur or { x = startC.X, y = startC.Y, w = startS.X, h = startS.Y, r = startS.X / 2, a = 0.38, k = 0 }
+		local to = { x = targetC.X, y = targetC.Y, w = targetS.X, h = targetS.Y, r = targetR, a = math.clamp(root.BackgroundTransparency, 0, 0.5), k = 1 }
+		root.Visible = false
+		m.gui.Enabled = true
+		m.shell.Visible = true
+		draw(m, table.clone(from))
+		fly(m, from, to, { time = 0.5, damp = 0.86, w = 0.4, h = 0.43, p = 0.38, hLag = 0.035, pLag = 0, bulge = 30 }, token, reveal)
+	end
+
+	function Main.morphClose()
+		local w = Main.window
+		if not w or not w.Root then return end
+		if Main._morphBusy and Main._morphDir == "close" then return end
+		if not w.Visible and not Main._morphBusy then return end
+		local w2, root, sc, geom, m, cur, token = begin("close")
+		Main.playSfx("ballClose")
+		Main._origSetVisible(w2, false)
+		stopSlide(w2)
+		root.AnchorPoint = geom.anchor
+		if sc then sc.Scale = geom.uiscale end
+		local targetC, targetS, targetR = targetRect(w2)
+		local endC = barRect()
+		local to = { x = endC.X, y = endC.Y, w = BAR_W, h = BAR_H, r = BAR_W / 2, a = 0.38, k = 0 }
+
+		-- 落位：长条接住外壳，轻轻一弹
+		local function land()
+			if Main._morphToken ~= token or not Main.alive then return end
+			Main.setSideBarVisible(true, true)
+			Main.bounceSideBar()
+			addTween(m.shell, 0.16, { BackgroundTransparency = 1 })
+			addTween(m.rim, 0.16, { Transparency = 1 })
+			task.delay(0.18, settle, token, false)
+		end
+		-- 宽度先收、高度跟上、最后滑向边缘
+		local function collapse(from)
+			root.Visible = false
+			fly(m, from, to, { time = 0.52, damp = 1, w = 0.34, h = 0.4, p = 0.4, hLag = 0.04, pLag = 0.05, bulge = 22 }, token, land)
+		end
+
+		m.gui.Enabled = true
+		m.shell.Visible = true
+		if cur then
+			collapse(cur)
+			return
+		end
+		-- 先让内容溶进玻璃，再收起
+		local start = { x = targetC.X, y = targetC.Y, w = targetS.X, h = targetS.Y, r = targetR, a = 1, k = 1 }
+		local cover = math.clamp(root.BackgroundTransparency, 0, 0.2)
+		root.Visible = true
+		draw(m, start)
+		m.rim.Transparency = 1
+		m.mark.TextTransparency = 1
+		addTween(m.shell, 0.16, { BackgroundTransparency = cover })
+		addTween(m.rim, 0.16, { Transparency = rimRest() })
+		addTween(m.mark, 0.16, { TextTransparency = 0.1 })
+		if sc then addTween(sc, 0.16, { Scale = geom.uiscale * 0.97 }) end
+		task.delay(0.17, function()
+			if Main._morphToken ~= token or not Main.alive then return end
+			if sc then sc.Scale = geom.uiscale end
+			start.a = cover
+			collapse(start)
+		end)
+	end
+end
+
+function Main.collapseUI()
+	local w = Main.window
+	if not w then return end
+	if w.Minimized then
+		if Main._origSetMinimized then pcall(Main._origSetMinimized, w, false) end
+		w.Minimized = false
+	end
+	if w.Visible or Main._morphBusy then Main.morphClose() end
+end
+
+function Main.expandUI()
+	local w = Main.window
+	if not w then return end
+	if w.Minimized then
+		if Main._origSetMinimized then pcall(Main._origSetMinimized, w, false) end
+		w.Minimized = false
+	end
+	if not w.Visible then Main.morphOpen() end
+end
+
+function Main.hookMinimize()
+	local w = Main.window
+	if not w or w._wuMinHooked then return end
+	w._wuMinHooked = true
+	Main._origSetMinimized = w.SetMinimized
+	w.SetMinimized = function(self, minimized)
+		if minimized then Main.collapseUI() else Main.expandUI() end
+	end
+	Main._origSetVisible = w.SetVisible
+	w.SetVisible = function(self, visible)
+		if visible then Main.morphOpen() else Main.morphClose() end
+	end
+	w.Toggle = function(self)
+		-- 展开途中再按一次就地收回
+		local opening = Main._morphBusy and Main._morphDir == "open"
+		if opening or (not Main._morphBusy and self.Visible) then Main.morphClose() else Main.morphOpen() end
+	end
+end
+
+-- ---------- 左侧长条：舒展出现 / 按压 / 落位回弹 ----------
+do
+	local W, H = 5, 112
+	local function tween(o, time, goal, style, dir)
+		local tw = TweenService:Create(o, TweenInfo.new(time, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), goal)
+		tw:Play()
+		return tw
+	end
+
+	function Main.setSideBarVisible(show, instant)
+		local sb = Main.sideBar
+		if not sb then return end
+		local gui, hit, bar, glow = sb.gui, sb.hit, sb.bar, sb.glow
+		if not gui or not gui.Parent then return end
+		show = show and true or false
+		Main._barToken = (Main._barToken or 0) + 1
+		local token = Main._barToken
+		if show then
+			sb.visible = true
+			gui.Enabled = true
+			hit.Visible = true
+			Main.refreshSideBarColor()
+			if instant or Main.animOn == false then
+				hit.Position = UDim2.new(0, -10, 0.5, 0)
+				bar.Size = UDim2.fromOffset(W, H)
+				bar.BackgroundTransparency = 0.38
+				glow.BackgroundTransparency = 0.9
+				return
+			end
+			-- 从中间一点向上下舒展开
+			hit.Position = UDim2.new(0, -20, 0.5, 0)
+			bar.Size = UDim2.fromOffset(W, 10)
+			bar.BackgroundTransparency = 1
+			glow.BackgroundTransparency = 1
+			tween(hit, 0.5, { Position = UDim2.new(0, -10, 0.5, 0) })
+			tween(bar, 0.55, { Size = UDim2.fromOffset(W, H) }, Enum.EasingStyle.Back)
+			tween(bar, 0.25, { BackgroundTransparency = 0.38 }, Enum.EasingStyle.Sine)
+			tween(glow, 0.6, { BackgroundTransparency = 0.9 }, Enum.EasingStyle.Sine)
+		else
+			sb.visible = false
+			if instant or Main.animOn == false or not gui.Enabled then
+				gui.Enabled = false
+				return
+			end
+			tween(hit, 0.22, { Position = UDim2.new(0, -20, 0.5, 0) }, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
+			tween(bar, 0.22, { Size = UDim2.fromOffset(W, 10), BackgroundTransparency = 1 }, Enum.EasingStyle.Quart, Enum.EasingDirection.In)
+			tween(glow, 0.18, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.In)
+			task.delay(0.24, function()
+				if Main._barToken == token and not sb.visible then gui.Enabled = false end
+			end)
+		end
+	end
+
+	local function shape(w, h, barT, glowT, time, style)
+		local sb = Main.sideBar
+		if not sb or not sb.visible or Main._morphBusy or Main.animOn == false then return end
+		tween(sb.bar, time, { Size = UDim2.fromOffset(w, h), BackgroundTransparency = barT }, style)
+		tween(sb.glow, time, { BackgroundTransparency = glowT }, style)
+	end
+
+	function Main.bounceSideBar()
+		local sb = Main.sideBar
+		if not sb or not sb.visible or Main.animOn == false then return end
+		sb.glow.BackgroundTransparency = 0.7
+		tween(sb.glow, 0.7, { BackgroundTransparency = 0.9 }, Enum.EasingStyle.Sine)
+		local up = tween(sb.bar, 0.12, { Size = UDim2.fromOffset(7, 130) }, Enum.EasingStyle.Sine)
+		up.Completed:Connect(function(state)
+			if state == Enum.PlaybackState.Completed and sb.visible then
+				tween(sb.bar, 0.45, { Size = UDim2.fromOffset(W, H) }, Enum.EasingStyle.Back)
+			end
+		end)
+	end
+
+	function Main.syncSideBar(panel)
+		panel = panel or Main.oasisPanel
+		local sb = Main.sideBar
+		if not sb or not panel then return end
+		if Main._morphBusy or Main._introActive then return end
+		Main.setSideBarVisible(not panel.Visible)
+	end
+
+	function Main.setupSideBar(panel)
+		if not panel then return end
+		local old = Main.sideBarGui
+		if old and old.Parent then
+			Main.syncSideBar(panel)
+			return
+		end
+		local parent = UI.guiParent()
+		local gui = new("ScreenGui", {
+			Name = "WuScriptSideBar",
+			ResetOnSpawn = false,
+			IgnoreGuiInset = true,
+			DisplayOrder = 1002,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+			Enabled = false,
+		})
+		pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+		gui.Parent = parent
+		local hit = new("TextButton", {
+			Name = "BarHit",
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, -10, 0.5, 0),
+			Size = UDim2.fromOffset(38, 160),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Text = "",
+			AutoButtonColor = false,
+			Selectable = false,
+			ZIndex = 1,
+		}, gui)
+		hit:SetAttribute("WuSfxHooked", true)
+		local glow = new("Frame", {
+			Name = "Glow",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0, 15, 0.5, 0),
+			Size = UDim2.fromOffset(16, 136),
+			BackgroundColor3 = Color3.fromRGB(0, 229, 255),
+			BackgroundTransparency = 0.9,
+			BorderSizePixel = 0,
+			ZIndex = 1,
+		}, hit)
+		corner(glow, 8)
+		new("UIGradient", {
+			Rotation = 90,
+			Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1),
+				NumberSequenceKeypoint.new(0.25, 0.6),
+				NumberSequenceKeypoint.new(0.5, 0),
+				NumberSequenceKeypoint.new(0.75, 0.6),
+				NumberSequenceKeypoint.new(1, 1),
+			}),
+		}, glow)
+		local bar = new("Frame", {
+			Name = "Bar",
+			AnchorPoint = Vector2.new(0, 0.5),
+			Position = UDim2.new(0, 12, 0.5, 0),
+			Size = UDim2.fromOffset(W, H),
+			BackgroundColor3 = Color3.fromRGB(0, 229, 255),
+			BackgroundTransparency = 0.38,
+			BorderSizePixel = 0,
+			ZIndex = 2,
+		}, hit)
+		corner(bar, 3)
+		local flow = new("UIGradient", {
+			Rotation = 90,
+			Offset = Vector2.new(0, -0.22),
+			Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 0.65),
+				NumberSequenceKeypoint.new(0.22, 0),
+				NumberSequenceKeypoint.new(0.78, 0),
+				NumberSequenceKeypoint.new(1, 0.65),
+			}),
+		}, bar)
+		Main.sideBarGui = gui
+		Main.sideBar = { gui = gui, hit = hit, bar = bar, glow = glow, visible = false }
+		Main.refreshSideBarColor()
+		-- 静置时的呼吸：光晕缓缓舒张，亮部沿长条上下流动
+		local breathe = TweenInfo.new(2.4, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true)
+		Main.loopAnim("barHalo", glow, TweenService:Create(glow, breathe, { Size = UDim2.fromOffset(22, 152) }))
+		Main.loopAnim("barFlow", flow, TweenService:Create(flow, breathe, { Offset = Vector2.new(0, 0.22) }))
+		local T = Oasis and Oasis.Theme
+		if T and T.Changed then
+			Main._themeConn = T.Changed:Connect(function()
+				if Main.alive then pcall(Main.refreshSideBarColor) end
+			end)
+		end
+
+		local function isPress(inp)
+			return inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch
+		end
+		hit.InputBegan:Connect(function(inp)
+			if isPress(inp) then shape(8, 128, 0.18, 0.76, 0.16) end
+		end)
+		hit.InputEnded:Connect(function(inp)
+			if isPress(inp) then shape(W, H, 0.38, 0.9, 0.4, Enum.EasingStyle.Back) end
+		end)
+		hit.MouseEnter:Connect(function() shape(7, 120, 0.3, 0.84, 0.25) end)
+		hit.MouseLeave:Connect(function() shape(W, H, 0.38, 0.9, 0.35) end)
+		hit.Activated:Connect(function()
+			if not Main.alive then return end
+			local now = os.clock()
+			if Main._barLastAct and now - Main._barLastAct < 0.22 then return end
+			Main._barLastAct = now
+			Main.expandUI()
+			if not Main._morphBusy then Main.syncSideBar(panel) end
+		end)
+		Main._barVisibleConn = panel:GetPropertyChangedSignal("Visible"):Connect(function()
+			if Main.alive then pcall(Main.syncSideBar, panel) end
+		end)
+		Main.setSideBarVisible(not panel.Visible and not Main._introActive, true)
+	end
+end
+
 -- ---------- 无边界自由拖动（悬浮球 & 主 UI 均可拖至任意位置，含屏幕外） ----------
 function Main.makeFreeDrag(handle, target, isBall)
 	if not (handle and target) then return end
@@ -6601,41 +8899,58 @@ function Main.makeFreeDrag(handle, target, isBall)
 	handle:SetAttribute("WuFreeDragBound", true)
 	local dragging, dragMoved = false, false
 	local startInpPos, startObjPos, activeInput = nil, nil, nil
+	local moveConn, endConn, stateConn = nil, nil, nil
+	local function stopTracking()
+		if moveConn then pcall(function() moveConn:Disconnect() end) moveConn = nil end
+		if endConn then pcall(function() endConn:Disconnect() end) endConn = nil end
+		if stateConn then pcall(function() stateConn:Disconnect() end) stateConn = nil end
+		dragging = false
+		activeInput = nil
+	end
+	local function applyPos(pos)
+		target.Position = pos
+		if not isBall and target == Main.oasisPanel then Main._panelRestPos = pos end
+	end
 	handle.InputBegan:Connect(function(inp)
 		if inp.UserInputType ~= Enum.UserInputType.MouseButton1 and inp.UserInputType ~= Enum.UserInputType.Touch then return end
+		stopTracking()
 		dragging = true
 		dragMoved = false
 		activeInput = inp
 		startInpPos = inp.Position
 		startObjPos = target.Position
-	end)
-	UIS.InputChanged:Connect(function(inp)
-		if not dragging or not startInpPos or not startObjPos then return end
-		if inp.UserInputType ~= Enum.UserInputType.MouseMovement and inp.UserInputType ~= Enum.UserInputType.Touch then return end
-		if inp.UserInputType == Enum.UserInputType.Touch and activeInput and inp ~= activeInput then return end
-		local d = inp.Position - startInpPos
-		if d.Magnitude > 5 then dragMoved = true end
-		-- 不做任何屏幕边界限制，允许拖到任意位置（含屏幕外）
-		target.Position = UDim2.new(
-			startObjPos.X.Scale,
-			startObjPos.X.Offset + d.X,
-			startObjPos.Y.Scale,
-			startObjPos.Y.Offset + d.Y
-		)
-		if not isBall and target == Main.oasisPanel then
-			Main._panelRestPos = target.Position
-		end
-	end)
-	UIS.InputEnded:Connect(function(inp)
-		if not dragging then return end
-		if inp == activeInput or inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-			if isBall and dragMoved then
-				Main._ballLastDragAt = os.clock()
-			elseif not isBall and target == Main.oasisPanel then
-				Main._panelRestPos = target.Position
+		-- 在原生拖动监听之后才建立 InputChanged，确保本监听最后执行、覆盖库的屏幕边界夹紧
+		moveConn = UIS.InputChanged:Connect(function(changed)
+			if not dragging or not startInpPos or not startObjPos then return end
+			if changed.UserInputType ~= Enum.UserInputType.MouseMovement and changed.UserInputType ~= Enum.UserInputType.Touch then return end
+			if changed.UserInputType == Enum.UserInputType.Touch and activeInput and changed ~= activeInput then return end
+			local d = changed.Position - startInpPos
+			if d.Magnitude > 4 then dragMoved = true end
+			-- 不做任何屏幕边界限制，允许拖到任意位置（含屏幕外）
+			applyPos(UDim2.new(
+				startObjPos.X.Scale,
+				startObjPos.X.Offset + d.X,
+				startObjPos.Y.Scale,
+				startObjPos.Y.Offset + d.Y
+			))
+		end)
+		endConn = UIS.InputEnded:Connect(function(ended)
+			if not dragging then return end
+			if ended == activeInput or ended.UserInputType == Enum.UserInputType.MouseButton1 or ended.UserInputType == Enum.UserInputType.Touch then
+				if isBall and dragMoved then
+					Main._ballLastDragAt = os.clock()
+				elseif not isBall and target == Main.oasisPanel then
+					Main._panelRestPos = target.Position
+				end
+				stopTracking()
 			end
-			dragging = false
-			activeInput = nil
+		end)
+		if inp.UserInputType == Enum.UserInputType.Touch then
+			stateConn = inp.Changed:Connect(function(prop)
+				if prop == "UserInputState" and (inp.UserInputState == Enum.UserInputState.End or inp.UserInputState == Enum.UserInputState.Cancel) then
+					stopTracking()
+				end
+			end)
 		end
 	end)
 end
@@ -6657,6 +8972,8 @@ function Main.enhanceExpandChevrons(gui)
 	end
 	local function tweak(obj)
 		if not (obj and obj.Parent) then return end
+		local w = Main.window
+		if w and ((w.Sidebar and obj:IsDescendantOf(w.Sidebar)) or (w.SidebarBottom and obj:IsDescendantOf(w.SidebarBottom))) then return end
 		if obj:IsA("ImageLabel") or obj:IsA("ImageButton") then
 			local sx, sy = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
 			if sx >= 8 and sx <= 28 and sy >= 8 and sy <= 28 and math.abs(sx - sy) <= 10 then
@@ -6665,7 +8982,11 @@ function Main.enhanceExpandChevrons(gui)
 				if obj.ImageTransparency > 0.14 then
 					obj.ImageTransparency = 0.14
 				end
-				obj.ImageColor3 = brighten(obj.ImageColor3)
+				if obj:GetAttribute("WuTint") ~= obj.ImageColor3 then
+					local c = brighten(obj.ImageColor3)
+					obj:SetAttribute("WuTint", c)
+					obj.ImageColor3 = c
+				end
 			end
 		elseif obj:IsA("TextLabel") then
 			local t = obj.Text
@@ -6737,26 +9058,32 @@ function Main.buildCategory(name, arr)
 	end
 
 	-- 简洁按钮合并到一个分组里（只保留展开）
-	if #simpleButtons > 0 then
+	-- 每张卡最多 10 个按钮：一张卡塞 50 多个时手机上整块画不出来
+	for from = 1, #simpleButtons, 10 do
+		local to = math.min(from + 9, #simpleButtons)
+		local suffix = #simpleButtons > 10 and (" " .. from .. (to > from and ("-" .. to) or "")) or ""
 		local group = tab:Section({
-			Title = (#simpleToggles > 0) and (Main.tr(name) .. " · 操作") or Main.tr(name),
+			Title = Main.tr(name) .. ((#simpleToggles > 0) and " · 操作" or "") .. suffix,
 			Description = "点按执行或加载",
 		})
 		if #simpleToggles == 0 then
-			Main.langReg(name, function(t) group:SetTitle(t) end)
+			Main.langReg(name, function(t) group:SetTitle(t .. suffix) end)
 		end
-		if name == "独立项目" then
+		if name == "独立项目" and from == 1 then
 			Main._projectBtnEntries = Main._projectBtnEntries or {}
 			pcall(function()
 				group:Label({ Text = "状态说明", Value = " " })
 			end)
 		end
-		for _, f in ipairs(simpleButtons) do
+		for index = from, to do
+			local f = simpleButtons[index]
 			local isGame = f.Category == "游戏脚本"
 			local label = isGame and ("加载 " .. f.Name) or Main.tr(f.Name)
 			local stKey, stMeta = Main.getProjectStatus(f)
+			local entry
 			if stKey and stMeta then
-				table.insert(Main._projectBtnEntries, { id = f.id, label = label, key = stKey, meta = stMeta })
+				entry = { id = f.id, label = label, key = stKey, meta = stMeta }
+				table.insert(Main._projectBtnEntries, entry)
 			end
 			local function runProject()
 				if f.Enabled and f.def.once then Notify.push(f.Name, "已执行过", "info") return end
@@ -6777,6 +9104,7 @@ function Main.buildCategory(name, arr)
 					runProject()
 				end,
 			})
+			if entry then entry.btn = btn end
 			if not isGame and btn then
 				Main.langReg(f.Name, function(t) pcall(btn.SetTitle, btn, t) end)
 			end
@@ -7284,6 +9612,7 @@ local function addCustomElement(section, renderFn)
 		if not ok then warn("[巫 script] 自定义元素渲染失败：" .. tostring(frame)) end
 		return nil
 	end
+	section.Children = section.Children or {}
 	table.insert(section.Children, element)
 	for _, view in ipairs(section._views or {}) do
 		element:Mount(view.Frame, view.Maid, #section.Children)
@@ -7705,9 +10034,9 @@ end
 -- ---------- 2.6.3：欢迎页（侧栏最上方、默认打开；单列：上方介绍 → 中间 Logo → 下方更新说明与联系方式） ----------
 Main.welcomeText = {
 	about = "欢迎使用 巫 script —— 一款面向 Roblox 的一体化辅助工具。界面基于 OasisUI 打造，支持 9 套主题以及字体、透明度、圆角、动画速度自由调节；所有功能模块默认关闭、按需开启，安全可控。\n本版由 wu 维护，持续修复问题并打磨细节。如果你在使用过程中遇到问题，或者有想要的新功能、新建议，欢迎随时通过下方的联系方式找到作者。",
-	features = "脚本内置 55+ 个功能，覆盖 10 大分类：基础功能（行走速度、跳跃高度、重力、视野 FOV、最大缩放等）、移动功能（飞行、穿墙、高跳、无限跳、巫墙跳、物理加速等）、视觉（全亮、无雾、夜视、FPS 上限、帧率优化、时间显示等）、战斗、自动化（反挂机、自动互动、快速互动等）、实用工具（点击传送、玩家进出提示、发送聊天等）、服务器、独立项目与游戏脚本。\n每个功能都经过原生重写与实测，带有设置项的功能会展开更多可调参数；部分独立项目和游戏脚本会根据当前所在游戏自动提示加载。",
+	features = "脚本内置 70+ 个功能，覆盖 11 大分类：基础功能、移动功能、视觉、趣味功能、战斗、自动化、实用工具、服务器、独立项目、游戏脚本与其他功能。带设置项的功能可展开调节参数。",
 	tips = "按 RightShift 可以随时显示或隐藏主窗口，也可以点击屏幕上的悬浮球打开界面。设置页里可以一键切换 9 套主题——蓝宝石、黑曜石、午夜蓝、深海、翡翠、琥珀、绯红、玫瑰、纸白，还能选择 Nunito 等字体，调整窗口透明度、圆角与动画速度。\n界面配置会自动保存到 WuScript 目录，下次启动自动恢复；「关于」页可以一键启动或停止全部功能、重置卡密与卸载脚本。首次使用需要输入卡密，验证通过后会自动记住，无需重复输入。",
-	update = "2.6.3 更新：欢迎页移动到侧边栏最上方并设为启动默认页；页面改为单列布局——上方介绍文字、中间 W Logo 主视觉、下方更新说明与联系方式；只保留优化后的 W Logo 贴纸，移除其它装饰卡片；补充四段完整介绍文案，保留作者、QQ、Roblox 账号与一键复制按钮。\n2.6.0 更新：九个主题名称已汉化，下拉弹窗同步适配；字体下拉修复，可正常切换到 Nunito；界面文案精简，长描述默认隐藏；悬浮球改用更柔和、独立的开窗音，不再叠加普通点击声。",
+	update = "2.7.3 更新：展开时窗口从左侧长条平滑形变展开为主 UI，收缩时缓缓缩回长条；长条跟随主题色并降低不透明度（去掉灰色描边）；版本补丁。",
 }
 
 function Main.buildWelcome(window)
@@ -7735,7 +10064,7 @@ function Main.buildWelcome(window)
 	-- 下方：更新说明
 	local upd = tab:Section({ Title = Main.tr("更新说明"), Icon = "scroll-text" })
 	Main.langReg("更新说明", function(t) upd:SetTitle(t) end)
-	para(upd, "2.6.3 更新", "@update")
+	para(upd, "2.7.3 更新", "@update")
 
 	-- 下方：联系方式（作者 / QQ / Roblox 账号 + 复制按钮）
 	local contact = tab:Section({ Title = Main.tr("联系方式"), Icon = "message-circle" })
@@ -8173,6 +10502,9 @@ function Main.build(onProgress)
 		if type(onProgress) == "function" then pcall(onProgress, cur, tot, msg) end
 		task.wait()
 	end
+	for _, k in ipairs(Main.uiKeys) do
+		if type(Settings.ui[k]) == type(Main[k]) then Main[k] = Settings.ui[k] end
+	end
 	-- 读取上次选择的语言
 	local savedLang = readf(Config.Folder .. "/lang.txt")
 	if savedLang then
@@ -8187,17 +10519,9 @@ function Main.build(onProgress)
 		Icon = "sparkles",
 		Folder = Config.Folder,
 		Size = UDim2.fromOffset(780, 520),
-		MinSize = Vector2.new(520, 340),
+		MinSize = Vector2.new(460, 260),
 		SidebarWidth = (UIS.TouchEnabled or ((WS.CurrentCamera and WS.CurrentCamera.ViewportSize.X) or 1280) < 960) and 130 or 160,
 		Theme = "Sapphire",
-		ThemeOverrides = {
-			WindowTransparency = 0.90,
-			CardTransparency = 0.95,
-			FieldTransparency = 0.90,
-			CornerRadius = 20,
-			AnimationSpeed = 0.22,
-			Font = "Pixel",
-		},
 		Tags = { { Text = "v" .. Config.Version, Color = RGB(92, 184, 128) } },
 		ToggleKey = Enum.KeyCode.RightShift,
 		Search = true,
@@ -8221,6 +10545,9 @@ function Main.build(onProgress)
 	})
 	Main.window, Main.tabs = Window, {}
 	Lib = Oasis
+	if not (Window.State and Window.State.Theme) then
+		Oasis.Theme.Set({ WindowTransparency = 0.90, SurfaceTransparency = 0.94, Font = "Pixel" })
+	end
 	-- 2.6.x：按当前窗口宽度决定分类页列数（宽 → 一列，窄 → 两列）
 	Main._colCount = Main.adaptiveCount()
 
@@ -8287,14 +10614,17 @@ function Main.build(onProgress)
 	Main.langReg("液态玻璃增强", function(t) glassMod:SetTitle(t) end)
 	glassMod:Toggle({ Title = "轻度背景模糊", Default = Main.glassBlurOn, Flag = "wu_glass_blur", Callback = function(v)
 		Main.glassBlurOn = v and true or false
+		Main.keep()
 		Main.refreshBlur()
 	end })
 	glassMod:Slider({ Title = "模糊强度", Min = 0, Max = 14, Default = Main.glassBlurSize, Step = 1, Flag = "wu_glass_blursize", Callback = function(v)
 		Main.glassBlurSize = tonumber(v) or 5
+		Main.keep()
 		Main.refreshBlur()
 	end })
 	glassMod:Toggle({ Title = "高光玻璃边缘", Default = Main.glassRimOn, Flag = "wu_glass_rim", Callback = function(v)
 		Main.glassRimOn = v and true or false
+		Main.keep()
 		if Main.oasisPanel then
 			local r = Main.oasisPanel:FindFirstChild("WuGlassRim")
 			if r then r.Enabled = Main.glassRimOn end
@@ -8302,9 +10632,11 @@ function Main.build(onProgress)
 	end })
 	glassMod:Toggle({ Title = "平直扫光动效", Default = Main.glassSweepOn, Flag = "wu_glass_sweep", Callback = function(v)
 		Main.glassSweepOn = v and true or false
+		Main.keep()
 	end })
 	glassMod:Toggle({ Title = "亮背景文字描边锐化", Default = Main.glassTextCrisp, Flag = "wu_glass_crisp", Callback = function(v)
 		Main.glassTextCrisp = v and true or false
+		Main.keep()
 		if Main.oasisGui then
 			for _, d in ipairs(Main.oasisGui:GetDescendants()) do
 				if d:IsA("TextLabel") or d:IsA("TextButton") then
@@ -8314,10 +10646,9 @@ function Main.build(onProgress)
 			end
 		end
 	end })
-	glassMod:Dropdown({ Title = Main.tr("背景图"), Values = Main.bgChoices, Default = "关闭", Flag = "wu_bg", Callback = function(v) Main.applyBg(v) end })
-	glassMod:Slider({ Title = Main.tr("字号缩放"), Min = 90, Max = 140, Default = 100, Step = 5, Suffix = "%", Flag = "wu_textsize", Callback = function(v) Main.setTextScale(v) end })
+	glassMod:Slider({ Title = Main.tr("字号缩放"), Min = 90, Max = 140, Default = math.floor(Main.textScale * 100 + 0.5), Step = 5, Suffix = "%", Flag = "wu_textsize", Callback = function(v) Main.setTextScale(v) end })
 	glassMod:Toggle({ Title = Main.tr("加粗字体"), Default = Main.boldOn, Flag = "wu_bold", Callback = function(v) Main.setBold(v) end })
-	glassMod:Toggle({ Title = Main.tr("像素字体"), Description = "默认像素字体（PressStart2P）；关闭后改用 Montserrat", Default = true, Flag = "wu_pixelfont", Callback = function(v)
+	glassMod:Toggle({ Title = Main.tr("像素字体"), Description = "默认像素字体（PressStart2P）；关闭后改用 Montserrat", Default = not (Oasis and Oasis.Theme) or Oasis.Theme.Current.Font == "Pixel", Flag = "wu_pixelfont", Callback = function(v)
 		if not Oasis or not Oasis.Theme then return end
 		if v then Oasis.Theme.Set({ Font = "Pixel" }) else Oasis.Theme.Set({ Font = "Montserrat" }) end
 	end })
@@ -8329,17 +10660,20 @@ function Main.build(onProgress)
 	end })
 	glassMod:Toggle({ Title = "开关空灵音效", Default = Main.sfxOn, Flag = "wu_sfx_on", Callback = function(v)
 		Main.sfxOn = v and true or false
+		Main.keep()
 		if Main.sfxOn then playToggleSfx(true) end
 	end })
-	glassMod:Slider({ Title = Main.tr("音效音量"), Min = 0, Max = 80, Default = 24, Step = 2, Suffix = "%", Flag = "wu_sfx_vol", Callback = function(v)
+	glassMod:Slider({ Title = Main.tr("音效音量"), Min = 0, Max = 80, Default = math.floor(Main.sfxVolume * 100 + 0.5), Step = 2, Suffix = "%", Flag = "wu_sfx_vol", Callback = function(v)
 		Main.sfxVolume = (tonumber(v) or 14) / 100
+		Main.keep()
 	end })
 	glassMod:Button({ Title = "试听开关音效", Callback = function() playToggleSfx(true) end })
 	glassMod:Button({ Title = "试听点击音效", Callback = function() playClickSfx() end })
 	glassMod:Button({ Title = "试听开窗音效", Callback = function() playOpenSfx() end })
 	glassMod:Button({ Title = "预览扫光", Callback = function() playClickSfx() Main.sweepOasis(Main.oasisPanel, 3.6) end })
-	glassMod:Toggle({ Title = Main.tr("更多界面动画"), Description = "Logo 漂浮扫光、卡片入场、小球呼吸、背景缓慢缩放", Default = Main.animOn, Flag = "wu_anim", Callback = function(v)
+	glassMod:Toggle({ Title = Main.tr("更多界面动画"), Description = "Logo 漂浮扫光、卡片入场、小球呼吸", Default = Main.animOn, Flag = "wu_anim", Callback = function(v)
 		Main.animOn = v and true or false
+		Main.keep()
 	end })
 
 	local info = about:Section({ Title = Main.tr("信息"), Description = Config.Name .. " " .. Config.Version })
@@ -8392,13 +10726,24 @@ function Main.build(onProgress)
 	end] = true
 end
 
+-- 「检测到专用脚本」弹窗也要遵守项目状态
+function Main.promptProject(f)
+	local key = Main.getProjectStatus(f)
+	if key == "discontinued" then
+		Notify.push(f.Name, "检测到本游戏，但专用脚本已停止维护", "warn")
+		return
+	end
+	local msg = key == "untested" and "当前游戏有专用脚本，但它标记为「未经测试」，可能有问题。是否启动？" or "当前游戏有专用脚本，是否启动？"
+	UI.Confirm("检测到「" .. f.Name .. "」", msg, function() f:Enable() end, { yes = "启动" })
+end
+
 function Main.prompts()
 	for _, f in ipairs(Features.list) do
 		if (f.Category == "独立项目" or f.Category == "游戏脚本") and f.def.match and not f.Enabled and not env["__WU_PROMPT_" .. f.id] then
 			local ok, hit = pcall(f.def.match)
 			if ok and hit then
 				env["__WU_PROMPT_" .. f.id] = true
-				UI.Confirm("检测到「" .. f.Name .. "」", "当前游戏有专用脚本，是否启动？", function() f:Enable() end, { yes = "启动" })
+				Main.promptProject(f)
 			end
 		end
 	end
@@ -8417,7 +10762,7 @@ function Main.prompts()
 			local f = Features.byId.g_dontstop
 			if hit and f and not f.Enabled and not env.__WU_PROMPT_g_dontstop then
 				env.__WU_PROMPT_g_dontstop = true
-				UI.Confirm("检测到「不要停下」", "当前游戏有专用脚本，是否启动？", function() f:Enable() end, { yes = "启动" })
+				Main.promptProject(f)
 			end
 		end)
 	end
@@ -8430,6 +10775,12 @@ function Main.Destroy()
 	Features.destroyAll()
 	Perf.destroy()
 	Main.destroyBlur()
+	if Main._barVisibleConn then pcall(function() Main._barVisibleConn:Disconnect() end) Main._barVisibleConn = nil end
+	if Main._themeConn then pcall(function() Main._themeConn:Disconnect() end) Main._themeConn = nil end
+	Main._morphCancel()
+	if Main._morphGui then pcall(function() Main._morphGui:Destroy() end) Main._morphGui = nil end
+	if Main.sideBarGui then pcall(function() Main.sideBarGui:Destroy() end) Main.sideBarGui = nil end
+	Main.sideBar = nil
 	if Main.gate then pcall(function() Main.gate:Destroy() end) Main.gate = nil end
 	Main._introActive = false
 	if Main.introGui then pcall(function() Main.introGui:Destroy() end) Main.introGui = nil end
@@ -8445,6 +10796,7 @@ function Main.Destroy()
 			elseif Main.window and type(Main.window.Destroy) == "function" then Main.window:Destroy() end
 		end)
 	end
+	if Main.closeEspPreview then pcall(Main.closeEspPreview) end
 	if env.__WU_UI and env.__WU_UI.Destroy == Main.Destroy then env.__WU_UI = nil end
 end
 
@@ -8535,6 +10887,421 @@ function Main.loadLib()
 	return false
 end
 
+
+-- ---------- 2.7.x：在「启用透视」内嵌「3D 培根透视预览」（精简美观版） ----------
+do
+	local refs = nil
+	local state = { isAlly = false, hpPct = 75 }
+
+	local DEFAULT_LAYOUT = {
+		BoxThickness = 1, NameTextSize = 14, DistanceTextSize = 12, ItemTextSize = 11, InventoryTextSize = 10, Opacity = 85,
+		ShowBox = true, ShowCorners = true, ShowLine = true, ShowStick = true, ShowArrow = true, Gradient = true,
+		ShowName = true, ShowDistance = true, ShowHPBar = true, ShowHPText = true,
+		ShowEquippedItem = true, ShowInventory = false,
+	}
+
+	local function getCfg()
+		local c = getgenv and getgenv().ESP_Config
+		if type(c) ~= "table" then
+			c = {}
+			if getgenv then getgenv().ESP_Config = c end
+		end
+		return c
+	end
+
+	local function readFlag(key)
+		local f = Features and Features.byId and Features.byId["esp_main"]
+		if f and type(f.Config) == "table" and f.Config[key] ~= nil then return f.Config[key] end
+		local c = getCfg()
+		if c[key] ~= nil then return c[key] end
+		return DEFAULT_LAYOUT[key]
+	end
+
+	local function isOn(key)
+		return readFlag(key) == true
+	end
+
+	local function setVal(key, val)
+		getCfg()[key] = val
+		local f = Features and Features.byId and Features.byId["esp_main"]
+		if f and type(f.Config) == "table" then
+			f.Config[key] = val
+			if Settings and Settings.keep then pcall(Settings.keep, f, key, val) end
+		end
+		if Main.espPreviewRefresh then pcall(Main.espPreviewRefresh) end
+	end
+
+	local function buildFallbackBacon3D()
+		local m = Instance.new("Model")
+		m.Name = "BaconPreview"
+		local function mk(name, sz, cf, col)
+			local p = Instance.new("Part")
+			p.Name = name
+			p.Size = sz
+			p.CFrame = cf
+			p.Anchored = true
+			p.CanCollide = false
+			p.Color = col
+			p.Material = Enum.Material.SmoothPlastic
+			p.TopSurface = Enum.SurfaceType.Smooth
+			p.BottomSurface = Enum.SurfaceType.Smooth
+			p.Parent = m
+			return p
+		end
+		local skin, shirt, pants, hair = RGB(234, 184, 146), RGB(48, 86, 148), RGB(46, 72, 54), RGB(105, 64, 40)
+		local torso = mk("Torso", Vector3.new(2, 2, 1), CFrame.new(0, 0, 0), shirt)
+		mk("Head", Vector3.new(1.2, 1.2, 1.2), CFrame.new(0, 1.6, 0), skin)
+		mk("Left Arm", Vector3.new(1, 2, 1), CFrame.new(-1.5, 0, 0), skin)
+		mk("Right Arm", Vector3.new(1, 2, 1), CFrame.new(1.5, 0, 0), skin)
+		mk("Left Leg", Vector3.new(1, 2, 1), CFrame.new(-0.5, -2, 0), pants)
+		mk("Right Leg", Vector3.new(1, 2, 1), CFrame.new(0.5, -2, 0), pants)
+		mk("HairCap", Vector3.new(1.36, 0.44, 1.38), CFrame.new(0, 2.08, -0.04), hair)
+		mk("HairBack", Vector3.new(1.34, 1.1, 0.35), CFrame.new(0, 1.55, -0.56), hair)
+		mk("HairL", Vector3.new(0.32, 0.9, 1.2), CFrame.new(-0.62, 1.72, -0.05), hair)
+		mk("HairR", Vector3.new(0.32, 0.9, 1.2), CFrame.new(0.62, 1.72, -0.05), hair)
+		mk("HairStrip1", Vector3.new(0.34, 0.24, 0.68), CFrame.new(-0.22, 2.24, 0.34) * CFrame.Angles(math.rad(-14), 0, math.rad(-10)), hair)
+		mk("HairStrip2", Vector3.new(0.36, 0.24, 0.70), CFrame.new(0.24, 2.24, 0.32) * CFrame.Angles(math.rad(-18), 0, math.rad(12)), hair)
+		mk("EyeL", Vector3.new(0.14, 0.18, 0.06), CFrame.new(-0.22, 1.66, 0.61), RGB(28, 28, 28))
+		mk("EyeR", Vector3.new(0.14, 0.18, 0.06), CFrame.new(0.22, 1.66, 0.61), RGB(28, 28, 28))
+		mk("Mouth", Vector3.new(0.42, 0.07, 0.05), CFrame.new(0, 1.36, 0.61), RGB(40, 28, 22))
+		mk("ShirtTrim", Vector3.new(2.02, 0.28, 1.02), CFrame.new(0, 0.86, 0), RGB(28, 32, 38))
+		m.PrimaryPart = torso
+		return m
+	end
+
+	local function loadBacon(vf, cam)
+		local function snapAccessories(model)
+			local head = model:FindFirstChild("Head")
+			if not head then return end
+			for _, acc in ipairs(model:GetChildren()) do
+				if acc:IsA("Accessory") then
+					local handle = acc:FindFirstChild("Handle")
+					if handle and handle:IsA("BasePart") then
+						local hAtt = handle:FindFirstChildOfClass("Attachment")
+						local tAtt = hAtt and head:FindFirstChild(hAtt.Name)
+						if hAtt and tAtt and tAtt:IsA("Attachment") then
+							handle.CFrame = head.CFrame * tAtt.CFrame * hAtt.CFrame:Inverse()
+						else
+							handle.CFrame = head.CFrame * CFrame.new(0, 0.25, 0)
+						end
+					end
+				end
+			end
+		end
+
+		local function mount(model)
+			if not model or not vf.Parent then return end
+			for _, d in ipairs(model:GetDescendants()) do
+				if d:IsA("Script") or d:IsA("LocalScript") then
+					d:Destroy()
+				elseif d:IsA("BasePart") then
+					d.Anchored = true
+					d.CanCollide = false
+				end
+			end
+			model.Parent = vf
+			local torso = model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart")
+			if torso then
+				local offset = -torso.Position
+				for _, d in ipairs(model:GetDescendants()) do
+					if d:IsA("BasePart") then d.CFrame = d.CFrame + offset end
+				end
+			end
+			snapAccessories(model)
+			local h, fov = 5.4, cam.FieldOfView or 30
+			local dist = (h / (2 * math.tan(math.rad(fov / 2)))) * 1.48
+			cam.CFrame = CFrame.lookAt(Vector3.new(0, 0.12, dist), Vector3.new(0, -0.05, 0))
+		end
+
+		mount(buildFallbackBacon3D())
+
+		task.spawn(function()
+			local ok, official = pcall(function()
+				local desc = Instance.new("HumanoidDescription")
+				desc.HairAccessory = "63690008"
+				desc.Shirt = 144076358
+				desc.Pants = 144076760
+				desc.HeadColor = RGB(234, 184, 146)
+				desc.LeftArmColor = RGB(234, 184, 146)
+				desc.RightArmColor = RGB(234, 184, 146)
+				desc.TorsoColor = RGB(99, 95, 98)
+				desc.LeftLegColor = RGB(46, 56, 72)
+				desc.RightLegColor = RGB(46, 56, 72)
+				return Players:CreateHumanoidModelFromDescription(desc, Enum.HumanoidRigType.R6)
+			end)
+			if ok and official and vf.Parent then
+				local acc = official:FindFirstChildOfClass("Accessory")
+				local handle = acc and acc:FindFirstChild("Handle")
+				if handle and handle:IsA("BasePart") then
+					for _, ch in ipairs(vf:GetChildren()) do
+						if ch:IsA("Model") then ch:Destroy() end
+					end
+					mount(official)
+				end
+			end
+		end)
+	end
+
+	function Main.closeEspPreview()
+		refs = nil
+	end
+
+	function Main.espPreviewRefresh()
+		if not refs or not refs.canvas or not refs.canvas.Parent then return end
+		local c = getCfg()
+		local enabled = c.Enabled == true
+		local col = state.isAlly and (c.AllyColor or RGB(80, 255, 80)) or (c.EnemyColor or RGB(0, 229, 255))
+		local lineCol = (readFlag("Gradient") ~= false) and col or (c.LineColor or RGB(255, 255, 0))
+		local op = clamp((tonumber(readFlag("Opacity")) or 85) / 100, 0.2, 1)
+		local a = enabled and op or 0
+		local hp = clamp(state.hpPct, 0, 100) / 100
+		local thick = clamp(math.floor(tonumber(readFlag("BoxThickness")) or 1), 1, 4)
+		local function vis(o, on)
+			if o then o.Visible = enabled and on == true end
+		end
+		if refs.offLabel then refs.offLabel.Visible = not enabled end
+		vis(refs.vf, true)
+		vis(refs.box, isOn("ShowBox"))
+		vis(refs.boxShadow, isOn("ShowBox"))
+		if refs.boxStroke then
+			refs.boxStroke.Color = col
+			refs.boxStroke.Thickness = thick
+			refs.boxStroke.Transparency = 1 - a * 0.5
+		end
+		if refs.boxShadowStroke then
+			refs.boxShadowStroke.Thickness = thick + 2
+			refs.boxShadowStroke.Transparency = 1 - a * 0.30
+		end
+		local cornerOn = isOn("ShowCorners")
+		for i = 1, 8 do
+			local l = refs.corners and refs.corners[i]
+			if l then
+				vis(l, cornerOn)
+				l.BackgroundColor3 = col
+				l.BackgroundTransparency = 1 - a * 0.96
+			end
+		end
+		vis(refs.stick, isOn("ShowStick"))
+		refs.stick.BackgroundColor3 = c.StickColor or RGB(255, 255, 255)
+		refs.stick.BackgroundTransparency = 1 - a * 0.42
+		vis(refs.line, isOn("ShowLine"))
+		refs.line.BackgroundColor3 = lineCol
+		refs.line.BackgroundTransparency = 1 - a * 0.35
+		vis(refs.hpBack, isOn("ShowHPBar"))
+		vis(refs.hpFill, isOn("ShowHPBar"))
+		refs.hpBack.BackgroundTransparency = 1 - a * 0.55
+		refs.hpFill.Size = UDim2.new(1, 0, hp, 0)
+		refs.hpFill.BackgroundColor3 = Color3.fromHSV(0.33 * hp, 0.78, 1)
+		refs.hpFill.BackgroundTransparency = 1 - a
+		local nameSize = clamp(math.floor(tonumber(readFlag("NameTextSize")) or 14), 10, 26)
+		local distSize = clamp(math.floor(tonumber(readFlag("DistanceTextSize")) or 12), 10, 24)
+		local itemSize = clamp(math.floor(tonumber(readFlag("ItemTextSize")) or 11), 10, 22)
+		local invSize = clamp(math.floor(tonumber(readFlag("InventoryTextSize")) or 10), 9, 18)
+		vis(refs.hpText, isOn("ShowHPText"))
+		refs.hpText.Text = tostring(math.floor(state.hpPct + 0.5))
+		refs.hpText.TextColor3 = Color3.fromHSV(0.33 * hp, 0.78, 1)
+		refs.hpText.TextTransparency = 1 - a
+		refs.hpText.TextStrokeTransparency = 1 - a * 0.85
+		vis(refs.name, isOn("ShowName"))
+		refs.name.Text = state.isAlly and "队友" or "敌方"
+		refs.name.TextColor3 = Color3.new(1, 1, 1):Lerp(col, 0.25)
+		refs.name.TextSize = nameSize
+		refs.name.Size = UDim2.fromOffset(220, nameSize + 6)
+		refs.name.Position = UDim2.new(0.5, 0, 0.5, -56 - 6 - nameSize / 2)
+		refs.name.TextTransparency = 1 - a
+		refs.name.TextStrokeTransparency = 1 - a * 0.85
+		local showDist = isOn("ShowDistance")
+		local showTool = isOn("ShowEquippedItem")
+		local showInv = isOn("ShowInventory")
+		local stack = 56 + 5
+		local distCy = stack + distSize / 2
+		if showDist then stack = stack + distSize + 3 end
+		local toolCy = stack + itemSize / 2
+		if showTool then stack = stack + itemSize + 2 end
+		local invCy = stack + invSize / 2
+		vis(refs.dist, showDist)
+		refs.dist.Text = state.isAlly and "46m" or "28m"
+		refs.dist.TextSize = distSize
+		refs.dist.Size = UDim2.fromOffset(120, distSize + 4)
+		refs.dist.Position = UDim2.new(0.5, 0, 0.5, distCy)
+		refs.dist.TextColor3 = RGB(220, 226, 240)
+		refs.dist.TextTransparency = 1 - a * 0.92
+		refs.dist.TextStrokeTransparency = 1 - a * 0.8
+		vis(refs.item, showTool)
+		refs.item.Text = state.isAlly and "[急救包]" or "[长剑]"
+		refs.item.TextColor3 = col
+		refs.item.TextSize = itemSize
+		refs.item.Size = UDim2.fromOffset(220, itemSize + 4)
+		refs.item.Position = UDim2.new(0.5, 0, 0.5, toolCy)
+		refs.item.TextTransparency = 1 - a * 0.88
+		refs.item.TextStrokeTransparency = 1 - a * 0.8
+		vis(refs.inv, showInv)
+		refs.inv.Text = "[长剑] [急救包] [可乐]"
+		refs.inv.TextSize = invSize
+		refs.inv.Size = UDim2.fromOffset(260, invSize + 4)
+		refs.inv.Position = UDim2.new(0.5, 0, 0.5, invCy)
+		refs.inv.TextColor3 = RGB(200, 200, 255)
+		refs.inv.TextTransparency = 1 - a * 0.88
+		refs.inv.TextStrokeTransparency = 1 - a * 0.8
+		if refs.statusLbl then
+			local txt = enabled and ((state.isAlly and "队友" or "敌对") .. " · 血量 " .. tostring(state.hpPct) .. "%") or "已关闭"
+			pcall(refs.statusLbl.SetValue, refs.statusLbl, txt)
+		end
+	end
+
+	function Main.attachEsp2DPreview(mod)
+		addCustomElement(mod, function(parent, maid)
+			local canvas = new("Frame", {
+				Name = "WuESP3DBaconCanvas",
+				Size = UDim2.new(1, 0, 0, 256),
+				BackgroundColor3 = RGB(16, 20, 28),
+				BackgroundTransparency = 0.52,
+				BorderSizePixel = 0,
+				ClipsDescendants = true,
+			}, parent)
+			corner(canvas, 10)
+			new("UIStroke", { Color = RGB(255, 255, 255), Transparency = 0.9, Thickness = 1 }, canvas)
+
+			new("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.fromScale(0, 0.5), BackgroundColor3 = RGB(255, 255, 255), BackgroundTransparency = 0.94, BorderSizePixel = 0 }, canvas)
+			new("Frame", { Size = UDim2.new(0, 1, 1, 0), Position = UDim2.fromScale(0.5, 0), BackgroundColor3 = RGB(255, 255, 255), BackgroundTransparency = 0.94, BorderSizePixel = 0 }, canvas)
+
+			local hint = new("TextLabel", {
+				Size = UDim2.new(1, -16, 0, 16), Position = UDim2.fromOffset(10, 6),
+				BackgroundTransparency = 1, Text = "实时预览 · 与游戏内 ESP 样式同步",
+				TextColor3 = RGB(190, 200, 218), TextTransparency = 0.35,
+				Font = Config.Font, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+				ZIndex = 12,
+			}, canvas)
+
+			local offLabel = new("TextLabel", {
+				Size = UDim2.new(1, -20, 0, 20), Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundTransparency = 1, Text = "ESP 已关闭 · 打开「启用透视」后显示预览",
+				TextColor3 = RGB(150, 162, 182), Font = Config.Font, TextSize = 12,
+				ZIndex = 15, Visible = false,
+			}, canvas)
+
+			local vf = new("ViewportFrame", {
+				Name = "BaconViewport",
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				Ambient = RGB(215, 218, 232),
+				LightColor = RGB(255, 255, 255),
+				LightDirection = Vector3.new(-0.35, -1, 0.65),
+				ZIndex = 2,
+			}, canvas)
+			local cam = new("Camera", { Name = "Cam", FieldOfView = 30 }, vf)
+			vf.CurrentCamera = cam
+			loadBacon(vf, cam)
+
+			local line = new("Frame", {
+				Size = UDim2.fromOffset(1, 72), AnchorPoint = Vector2.new(0.5, 0),
+				Position = UDim2.new(0.5, 0, 0.5, 56), BackgroundColor3 = RGB(255, 255, 0),
+				BackgroundTransparency = 0.15, BorderSizePixel = 0, ZIndex = 4,
+			}, canvas)
+
+			local boxShadow = new("Frame", {
+				Size = UDim2.fromOffset(78, 112), AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(0.5, 0.5), BackgroundTransparency = 1, ZIndex = 5,
+			}, canvas)
+			local boxShadowStroke = new("UIStroke", { Color = RGB(0, 0, 0), Thickness = 3, Transparency = 0.35 }, boxShadow)
+
+			local box = new("Frame", {
+				Size = UDim2.fromOffset(78, 112), AnchorPoint = Vector2.new(0.5, 0.5),
+				Position = UDim2.fromScale(0.5, 0.5), BackgroundTransparency = 1, ZIndex = 6,
+			}, canvas)
+			local boxStroke = new("UIStroke", { Color = RGB(0, 229, 255), Thickness = 1 }, box)
+
+			local stick = new("Frame", {
+				Size = UDim2.fromOffset(1, 112), AnchorPoint = Vector2.new(0.5, 0),
+				Position = UDim2.new(0.5, 0, 0.5, -56), BackgroundColor3 = RGB(255, 255, 255),
+				BackgroundTransparency = 0.42, BorderSizePixel = 0, ZIndex = 7,
+			}, canvas)
+
+			local corners = {}
+			local cornerDefs = {
+				{ -39, -56, 18, 2 }, { -39, -56, 2, 18 },
+				{ 21, -56, 18, 2 }, { 37, -56, 2, 18 },
+				{ -39, 54, 18, 2 }, { -39, 38, 2, 18 },
+				{ 21, 54, 18, 2 }, { 37, 38, 2, 18 },
+			}
+			for i, d in ipairs(cornerDefs) do
+				corners[i] = new("Frame", {
+					AnchorPoint = Vector2.new(0, 0),
+					Position = UDim2.new(0.5, d[1], 0.5, d[2]),
+					Size = UDim2.fromOffset(d[3], d[4]),
+					BackgroundColor3 = RGB(0, 229, 255),
+					BackgroundTransparency = 0, BorderSizePixel = 0, ZIndex = 8,
+				}, canvas)
+			end
+
+			local hpBack = new("Frame", {
+				Size = UDim2.fromOffset(4, 112), AnchorPoint = Vector2.new(0, 0),
+				Position = UDim2.new(0.5, -46, 0.5, -56),
+				BackgroundColor3 = RGB(15, 18, 25), BackgroundTransparency = 0.45,
+				BorderSizePixel = 0, ZIndex = 8,
+			}, canvas)
+			corner(hpBack, 2)
+			local hpFill = new("Frame", {
+				Size = UDim2.new(1, 0, 0.75, 0), AnchorPoint = Vector2.new(0, 1),
+				Position = UDim2.new(0, 0, 1, 0),
+				BackgroundColor3 = RGB(64, 191, 0), BorderSizePixel = 0, ZIndex = 9,
+			}, hpBack)
+			corner(hpFill, 2)
+
+			local function mkText(props)
+				local t = new("TextLabel", {
+					Size = UDim2.fromOffset(220, 20), AnchorPoint = Vector2.new(0.5, 0.5),
+					Position = UDim2.new(0.5, 0, 0.5, 0), BackgroundTransparency = 1,
+					Text = "", TextColor3 = RGB(255, 255, 255), TextStrokeColor3 = RGB(0, 0, 0),
+					TextStrokeTransparency = 0.25, Font = Config.Font, TextSize = 12, ZIndex = 10,
+				}, canvas)
+				for k, v in pairs(props) do t[k] = v end
+				return t
+			end
+
+			local hpText = mkText({ Size = UDim2.fromOffset(48, 14), Position = UDim2.new(0.5, -46, 0.5, -68), Text = "75", TextSize = 10, Font = Config.FontBold })
+			local itemLbl = mkText({ Text = "[长剑]", TextColor3 = RGB(0, 229, 255), TextSize = 11 })
+			local nameLbl = mkText({ Text = "敌方", TextColor3 = RGB(255, 255, 255), TextSize = 14, Font = Config.FontBold })
+			local distLbl = mkText({ Text = "28m", TextColor3 = RGB(220, 226, 240), TextSize = 12 })
+			local invLbl = mkText({ Text = "[长剑] [急救包] [可乐]", TextColor3 = RGB(200, 200, 255), TextSize = 10 })
+
+			refs = {
+				canvas = canvas, vf = vf, hint = hint, offLabel = offLabel,
+				box = box, boxShadow = boxShadow, boxStroke = boxStroke, boxShadowStroke = boxShadowStroke,
+				corners = corners, stick = stick, line = line,
+				item = itemLbl, name = nameLbl, dist = distLbl, inv = invLbl,
+				hpBack = hpBack, hpFill = hpFill, hpText = hpText,
+			}
+			task.defer(Main.espPreviewRefresh)
+			return canvas
+		end)
+
+		if type(mod.Label) == "function" then
+			local okL, statusLbl = pcall(function() return mod:Label({ Text = Main.tr("预览状态"), Value = "已关闭" }) end)
+			if okL and statusLbl and refs then refs.statusLbl = statusLbl end
+		end
+
+		if type(mod.ButtonRow) == "function" then
+			pcall(function()
+				mod:ButtonRow({
+					{ Title = Main.tr("切换敌友"), Style = "Primary", Callback = function()
+						playClickSfx(); state.isAlly = not state.isAlly; Main.espPreviewRefresh()
+					end },
+					{ Title = Main.tr("模拟血量"), Callback = function()
+						playClickSfx(); state.hpPct = state.hpPct > 30 and (state.hpPct - 25) or 100; Main.espPreviewRefresh()
+					end },
+					{ Title = Main.tr("重置预览"), Callback = function()
+						playClickSfx(); state.isAlly = false; state.hpPct = 75; Main.espPreviewRefresh()
+						Notify.push("透视预览", "已重置预览状态", "info")
+					end },
+				})
+			end)
+		end
+		Main.espPreviewRefresh()
+		return mod
+	end
+end
+
 env.__WU_UI = { Destroy = Main.Destroy, Features = Features, Notify = Notify, Config = Config, Main = Main }
 -- ---------- 纯代码文字 + 全屏模糊开场动画（真加载） ----------
 function Main.playIntroAndLoad()
@@ -8582,6 +11349,12 @@ function Main.playIntroAndLoad()
 				pcall(function() og.Enabled = true end)
 			end
 		end
+		-- 先让长条舒展出来，再从长条展开主窗口
+		if Main.sideBar and Main.window and not Main.window.Visible then
+			Main.setSideBarVisible(true)
+			task.wait(0.42)
+			if not Main.alive then return end
+		end
 		if Main.window then
 			pcall(function()
 				if type(Main.window.SetVisible) == "function" then
@@ -8594,7 +11367,7 @@ function Main.playIntroAndLoad()
 				end
 			end)
 		end
-		if Main.oasisPanel and Main.oasisPanel.Parent then
+		if Main.oasisPanel and Main.oasisPanel.Parent and not Main._morphBusy then
 			pcall(function() Main.oasisPanel.Visible = true end)
 		end
 	end
@@ -8629,7 +11402,7 @@ function Main.playIntroAndLoad()
 	local oldBlur = Lighting:FindFirstChild("WuScriptIntroBlur")
 	if oldBlur then pcall(function() oldBlur:Destroy() end) end
 	local blur = new("BlurEffect", { Name = "WuScriptIntroBlur", Size = 0, Enabled = true }, Lighting)
-	TweenService:Create(blur, TweenInfo.new(0.42, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = targetBlur }):Play()
+	TweenService:Create(blur, TweenInfo.new(0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = targetBlur }):Play()
 
 	-- 创建最顶层纯文字开场界面
 	local oldGui = Main.introGui
@@ -8653,7 +11426,7 @@ function Main.playIntroAndLoad()
 		BorderSizePixel = 0,
 		Active = true,
 	}, sg)
-	TweenService:Create(backdrop, TweenInfo.new(0.38, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 0.42 }):Play()
+	TweenService:Create(backdrop, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 0.42 }):Play()
 
 	local vp = (WS.CurrentCamera and WS.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
 	local isNarrow = vp.X < 700
@@ -8665,8 +11438,8 @@ function Main.playIntroAndLoad()
 		Size = UDim2.fromOffset(isNarrow and 300 or 440, 148),
 		BackgroundTransparency = 1,
 	}, backdrop)
-	local scale = new("UIScale", { Scale = 0.9 }, holder)
-	TweenService:Create(scale, TweenInfo.new(0.48, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+	local scale = new("UIScale", { Scale = 0.95 }, holder)
+	TweenService:Create(scale, TweenInfo.new(1.1, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 }):Play()
 
 	local title = new("TextLabel", {
 		AnchorPoint = Vector2.new(0.5, 0),
@@ -8747,14 +11520,37 @@ function Main.playIntroAndLoad()
 		TextXAlignment = Enum.TextXAlignment.Center,
 	}, holder)
 
-	-- 文字入场动画
-	TweenService:Create(title, TweenInfo.new(0.4, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { TextTransparency = 0, TextStrokeTransparency = 0.84 }):Play()
-	TweenService:Create(divider, TweenInfo.new(0.48, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = UDim2.fromOffset(isNarrow and 110 or 148, 1) }):Play()
-	TweenService:Create(subtitle, TweenInfo.new(0.42, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { TextTransparency = 0.15 }):Play()
-	TweenService:Create(track, TweenInfo.new(0.32, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 0.82 }):Play()
-	TweenService:Create(fill, TweenInfo.new(0.32, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 0.08 }):Play()
-	TweenService:Create(status, TweenInfo.new(0.32, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { TextTransparency = 0.15 }):Play()
-	TweenService:Create(shimmer, TweenInfo.new(0.95, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Offset = Vector2.new(0.8, 0) }):Play()
+	-- 文字入场：依次淡入并轻轻上浮
+	local exiting = false
+	local function later(wait, o, time, goal, style, dir)
+		task.delay(wait, function()
+			if not exiting and o.Parent then
+				TweenService:Create(o, TweenInfo.new(time, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), goal):Play()
+			end
+		end)
+	end
+	local function rise(o, wait, dy, goal, time)
+		goal.Position = o.Position
+		o.Position = o.Position + UDim2.fromOffset(0, dy)
+		later(wait, o, time or 0.7, goal)
+	end
+	-- 标题由大到实，像镜头对焦
+	local focus = new("UIScale", { Scale = 1.12 }, title)
+	TweenService:Create(focus, TweenInfo.new(0.95, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+	new("UIGradient", {
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+	}, divider)
+	rise(title, 0, 14, { TextTransparency = 0, TextStrokeTransparency = 0.84 })
+	later(0.14, divider, 0.8, { Size = UDim2.fromOffset(isNarrow and 130 or 180, 1) })
+	rise(subtitle, 0.22, 9, { TextTransparency = 0.15 })
+	rise(track, 0.3, 6, { BackgroundTransparency = 0.82 })
+	later(0.3, fill, 0.4, { BackgroundTransparency = 0.08 }, Enum.EasingStyle.Sine)
+	rise(status, 0.36, 6, { TextTransparency = 0.15 })
+	later(0.45, shimmer, 1.2, { Offset = Vector2.new(0.8, 0) }, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
 
 	-- 播放指定开场音效（等音频加载完成再起播，再精确计时 0.6s 淡出停止）
 	local introSound
@@ -8815,7 +11611,7 @@ function Main.playIntroAndLoad()
 		local f = math.clamp(tonumber(frac) or 0, 0, 1)
 		if status and status.Parent and labelText then status.Text = labelText end
 		if fill and fill.Parent then
-			TweenService:Create(fill, TweenInfo.new(0.18, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = UDim2.fromScale(f, 1) }):Play()
+			TweenService:Create(fill, TweenInfo.new(0.4, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Size = UDim2.fromScale(f, 1) }):Play()
 		end
 	end
 
@@ -8824,22 +11620,35 @@ function Main.playIntroAndLoad()
 		local elapsed = os.clock() - startClock
 		if elapsed < minDur then task.wait(minDur - elapsed) end
 		-- 音效由自身的 0.6s 定时器淡出并销毁，避免提前截断
-		-- 退场：文字淡出 + 模糊散开
+		-- 退场：由下往上依次离场，标题最后，再化开底幕
+		exiting = true
 		if sg and sg.Parent then
-			local outInfo = TweenInfo.new(0.42, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
-			TweenService:Create(scale, outInfo, { Scale = 1.04 }):Play()
-			TweenService:Create(title, outInfo, { TextTransparency = 1, TextStrokeTransparency = 1 }):Play()
-			TweenService:Create(divider, outInfo, { Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 1 }):Play()
-			TweenService:Create(subtitle, outInfo, { TextTransparency = 1 }):Play()
-			TweenService:Create(track, outInfo, { BackgroundTransparency = 1 }):Play()
-			TweenService:Create(fill, outInfo, { BackgroundTransparency = 1 }):Play()
-			TweenService:Create(status, outInfo, { TextTransparency = 1 }):Play()
-			TweenService:Create(backdrop, outInfo, { BackgroundTransparency = 1 }):Play()
+			backdrop.Active = false
+			local function leave(o, wait, goal)
+				goal.Position = o.Position - UDim2.fromOffset(0, 12)
+				task.delay(wait, function()
+					if o.Parent then
+						TweenService:Create(o, TweenInfo.new(0.32, Enum.EasingStyle.Sine, Enum.EasingDirection.In), goal):Play()
+					end
+				end)
+			end
+			leave(status, 0, { TextTransparency = 1 })
+			leave(track, 0.02, { BackgroundTransparency = 1 })
+			leave(subtitle, 0.06, { TextTransparency = 1 })
+			leave(title, 0.11, { TextTransparency = 1, TextStrokeTransparency = 1 })
+			TweenService:Create(fill, TweenInfo.new(0.24, Enum.EasingStyle.Sine, Enum.EasingDirection.In), { BackgroundTransparency = 1 }):Play()
+			TweenService:Create(divider, TweenInfo.new(0.4, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut), { Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 1 }):Play()
+			TweenService:Create(scale, TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.In), { Scale = 1.05 }):Play()
+			task.delay(0.18, function()
+				if backdrop.Parent then
+					TweenService:Create(backdrop, TweenInfo.new(0.45, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 1 }):Play()
+				end
+			end)
 		end
 		if blur and blur.Parent then
-			TweenService:Create(blur, TweenInfo.new(0.5, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Size = 0 }):Play()
+			TweenService:Create(blur, TweenInfo.new(0.7, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = 0 }):Play()
 		end
-		task.wait(0.32)
+		task.wait(0.42)
 		Main._introActive = false
 		if revealUi and Main.alive then
 			restoreOasisGuis()
