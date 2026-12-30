@@ -1,9 +1,9 @@
---[[ 巫 script · OasisUI 版（优化版 2.7.3）
+--[[ 巫 script · OasisUI 版（优化版 2.7.4）
   界面：OasisUI（https://github.com/Mold53/OasisUI）
   分区：1 环境/Config  2 工具  3 白名单  4 适配层(通知/确认/HUD/Perf)  5 功能注册表
         6 功能模块（全部默认关闭）  7 游戏脚本  8 OasisUI 界面与启动
   新增功能：在「6 功能模块」里写 reg({ id=, name=, desc=, category=, enable=, disable= })，界面会自动生成对应控件。
-  2.7.3：展开/收缩改为窗口由左侧长条形变成主 UI 的平滑过渡（带主题色渐变）；长条改为跟随主题色且降低不透明度，去掉灰色描边；版本补丁。
+  2.7.4：ESP 新增模型高亮（Highlight 贴合模型轮廓，跟随距离渐变与开关）；NPC 透视重写为通用识别（Humanoid / AnimationController / 标签，Root 自适应）并用模型真实包围盒对齐；支持无限血量显示 ∞。
   2.7.0：新增趣味功能分类与一批辅助功能；修复状态小球、启动弹窗、画面模糊等问题。
   2.6.3：欢迎页置顶并默认打开（上文字 → 中 Logo → 下更新说明与联系方式）；主题完全跟随 OasisUI；
         9 个主题名汉化；字体下拉修复；独立开窗音/开关音/点击音；「我的」页签（3D 形象 / 我的资料 / 好友）。
@@ -24,7 +24,7 @@ env.__WU_UI = nil
 -- ===================== 1. Config =====================
 local RGB = Color3.fromRGB
 local Config = {
-	Name = "巫 script", Version = "2.7.3", UIVersion = "OasisUI", Author = "wu",
+	Name = "巫 script", Version = "2.7.4", UIVersion = "OasisUI", Author = "wu",
 	QQ = "3600136747", Contact = "3600136747", Roblox = "GOTUXT",
 	Key = "by wu",
 	Whitelist = { Enabled = true, UserIds = {}, Names = { "AK91_JB", "9191ccd", "GOTUXT", "magegg207", "jojoak98kj" } },
@@ -34,7 +34,7 @@ local Config = {
 	IntroAnim = {
 		Enabled = true,
 		Title = "巫 script",
-		Subtitle = "by wu · v2.7.3",
+		Subtitle = "by wu · v2.7.4",
 		SoundId = "rbxassetid://1845405968",
 		SoundStart = 0,
 		SoundDuration = 6.0,
@@ -2483,6 +2483,7 @@ do
 		    HPBarOffsetY = 62,
 		    InventoryOffsetY = 98,
 		    ShowBox = true,
+		    ShowHighlight = true,
 		    ShowLine = true,
 		    ShowStick = true,
 		    ShowName = true,
@@ -3376,10 +3377,21 @@ do
 			sc.arrow.Size = u2(22, 22)
 			sc.arrow.TextSize = 18
 			sc.arrow.Visible = false
+			local hl = Instance.new("Highlight")
+			hl.Name = "WuEspHighlight"
+			hl.Enabled = false
+			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			hl.FillColor = Color3.fromRGB(0, 229, 255)
+			hl.OutlineColor = Color3.new(1, 1, 1)
+			hl.FillTransparency = 0.72
+			hl.OutlineTransparency = 0.08
+			hl.Parent = workspace
+			sc.hl = hl
 			return sc
 		end
 		local function espDestroy(sc)
 			if not sc then return end
+			if sc.hl then pcall(function() sc.hl:Destroy() end) sc.hl = nil end
 			for _, o in ipairs(sc.objs) do pcall(function() o:Destroy() end) end
 		end
 		local function espHideBox(sc)
@@ -3391,17 +3403,85 @@ do
 		local function espHideAll(sc)
 			espHideBox(sc)
 			evis(sc.arrow, false)
+			if sc.hl then esv(sc.hl, "Enabled", false) end
 			sc.shown = false
 			sc.cur.a = 0
 		end
 		local espScenes = {}
 		local espNpcCache = {}
+		local espNpcRootNames = { "HumanoidRootPart", "RootPart", "Root", "Torso", "UpperTorso", "LowerTorso", "Head" }
+		local function espFindRootPart(model)
+			for _, nm in ipairs(espNpcRootNames) do
+				local p = model:FindFirstChild(nm)
+				if p and p:IsA("BasePart") then return p end
+			end
+			local pp = model.PrimaryPart
+			if pp and pp:IsA("BasePart") then return pp end
+			for _, d in ipairs(model:GetDescendants()) do
+				if d:IsA("BasePart") then return d end
+			end
+			return nil
+		end
+		local function espIsPlayerModel(model)
+			local cur = model
+			local depth = 0
+			while cur and cur ~= workspace and depth < 8 do
+				if cur:IsA("Model") and Players:GetPlayerFromCharacter(cur) then return true end
+				if LocalPlayer and cur == LocalPlayer.Character then return true end
+				cur = cur.Parent
+				depth = depth + 1
+			end
+			return false
+		end
+		local function espNpcInfo(d)
+			if not d or not d:IsA("Model") or not d.Parent then return nil end
+			if d:IsA("Accessory") then return nil end
+			if espIsPlayerModel(d) then return nil end
+			local anc = d.Parent
+			local guard = 0
+			while anc and anc ~= workspace and guard < 12 do
+				if anc:IsA("Model") then
+					if anc:FindFirstChildOfClass("Humanoid") or anc:FindFirstChildOfClass("AnimationController") then return nil end
+				end
+				anc = anc.Parent
+				guard = guard + 1
+			end
+			local hum = d:FindFirstChildOfClass("Humanoid")
+			local ac = d:FindFirstChildOfClass("AnimationController")
+			local tagged = false
+			pcall(function()
+				local CS = game:GetService("CollectionService")
+				tagged = CS:HasTag(d, "NPC") or CS:HasTag(d, "Enemy") or CS:HasTag(d, "Monster") or CS:HasTag(d, "Mob") or CS:HasTag(d, "Boss")
+			end)
+			if not hum and not ac and not tagged then return nil end
+			local root = espFindRootPart(d)
+			if not root then return nil end
+			if hum then
+				local hp = hum.Health
+				if hp ~= hp then return nil end
+				local okst, st = pcall(function() return hum:GetState() end)
+				if okst and st == Enum.HumanoidStateType.Dead then return nil end
+				if hp <= 0 and (not okst or st ~= Enum.HumanoidStateType.Physics) then return nil end
+			elseif ac then
+				local cnt = 0
+				for _, x in ipairs(d:GetDescendants()) do
+					if x:IsA("BasePart") then
+						cnt = cnt + 1
+						if cnt >= 2 then break end
+					end
+				end
+				if cnt < 2 and not tagged then return nil end
+			end
+			local nm = d:GetAttribute("DisplayName") or d:GetAttribute("Name") or d.Name
+			return { char = d, hum = hum, ac = ac, root = root, name = tostring(nm), isNpc = true }
+		end
 		local function espUpdateScene(sc, info, cam, vp, camPos, cfg)
 			local root, hum = info.root, info.hum
+			if not root or not root.Parent then espHideAll(sc) return end
 			local rootPos = root.Position
 			local dist = (rootPos - camPos).Magnitude
 			local maxD = math.max(tonumber(cfg.MaxDistance) or 2500, 1)
-			if dist > maxD or not root.Parent or not hum.Parent or (cfg.DeadCheck ~= false and IsDead(info.char)) then
+			if dist > maxD or (hum and not hum.Parent) or (cfg.DeadCheck ~= false and hum and IsDead(info.char)) then
 				espHideAll(sc)
 				return
 			end
@@ -3422,10 +3502,25 @@ do
 			if cfg.Gradient ~= false then
 				col = baseCol:Lerp(Color3.fromRGB(167, 139, 250), math.clamp(dist / maxD, 0, 1))
 			end
+			local fade = math.clamp((maxD - dist) / math.max(maxD * 0.18, 1), 0, 1)
+			-- 模型高亮（原生 Highlight，贴合模型轮廓）
+			local hl = sc.hl
+			if hl then
+				local hlOn = cfg.ShowHighlight ~= false
+				if hl.Adornee ~= info.char then pcall(function() hl.Adornee = info.char end) end
+				esv(hl, "Enabled", hlOn)
+				if hlOn then
+					esv(hl, "FillColor", col)
+					esv(hl, "OutlineColor", col:Lerp(Color3.new(1, 1, 1), 0.18))
+					esv(hl, "FillTransparency", math.clamp(1 - fade * op * 0.38, 0, 1))
+					esv(hl, "OutlineTransparency", math.clamp(1 - fade * op * 0.96, 0, 1))
+				end
+			end
 			local lineCol = (cfg.Gradient ~= false) and col or (cfg.LineColor or col)
 			local head = info.char:FindFirstChild("Head")
+			local hipH = (hum and tonumber(hum.HipHeight)) or 2
 			local topPos = head and (head.Position + Vector3.new(0, 0.62, 0)) or (rootPos + Vector3.new(0, 2.3, 0))
-			local botPos = rootPos - Vector3.new(0, math.max(2.6, (tonumber(hum.HipHeight) or 2) + 0.9), 0)
+			local botPos = rootPos - Vector3.new(0, math.max(2.6, hipH + 0.9), 0)
 			local vTop = cam:WorldToViewportPoint(topPos)
 			local vBot = cam:WorldToViewportPoint(botPos)
 			local okBox = vTop.Z > 0.1 and vBot.Z > 0.1
@@ -3441,12 +3536,53 @@ do
 				if w < h * 0.3 then w = h * 0.5 end
 				if w > h * 1.3 then w = h * 1.1 end
 				cx = (vTop.X + vBot.X) * 0.5
-				okBox = h > 5 and (cx + w / 2 > -40) and (cx - w / 2 < vp.X + 40) and (topY < vp.Y + 40) and (botY > -40)
+				okBox = h > 5
+			end
+			if info.isNpc then
+				-- NPC：按模型真实包围盒投影，兼容大体型怪物、自定义骨架、无 Root 命名等
+				local okb, bcf, bsz = pcall(function()
+					local c, sz = info.char:GetBoundingBox()
+					return c, sz
+				end)
+				if okb and bcf and bsz and bsz.X > 0 and bsz.Y > 0 and bsz.Z > 0 then
+					local hx, hy, hz = bsz.X * 0.5, bsz.Y * 0.5, bsz.Z * 0.5
+					local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+					local allFront = true
+					for _, sx in ipairs({ -1, 1 }) do
+						for _, sy in ipairs({ -1, 1 }) do
+							for _, szv in ipairs({ -1, 1 }) do
+								local wp = bcf * Vector3.new(hx * sx, hy * sy, hz * szv)
+								local pv = cam:WorldToViewportPoint(wp)
+								if pv.Z > 0.1 then
+									if pv.X < minX then minX = pv.X end
+									if pv.X > maxX then maxX = pv.X end
+									if pv.Y < minY then minY = pv.Y end
+									if pv.Y > maxY then maxY = pv.Y end
+								else
+									allFront = false
+								end
+							end
+						end
+					end
+					if allFront and maxX > minX and maxY > minY then
+						local bw2, bh2 = maxX - minX, maxY - minY
+						if bh2 > 5 then
+							cx = (minX + maxX) * 0.5
+							w = bw2
+							topY, botY = minY, maxY
+							h = bh2
+							okBox = true
+						end
+					end
+				end
+			end
+			if okBox then
+				okBox = (cx + w / 2 > -40) and (cx - w / 2 < vp.X + 40) and (topY < vp.Y + 40) and (botY > -40)
 			end
 			if okBox then
 				local cur = sc.cur
 				cur.x, cur.y, cur.w, cur.h = cx - w / 2, topY, w, h
-				cur.a = math.clamp((maxD - dist) / math.max(maxD * 0.18, 1), 0, 1)
+				cur.a = fade
 				sc.shown = true
 				local a = cur.a * op
 				local x, y, bw, bh = cur.x, cur.y, cur.w, cur.h
@@ -3510,9 +3646,21 @@ do
 					esv(sc.line, "BackgroundColor3", lineCol)
 					esv(sc.line, "BackgroundTransparency", 1 - a * 0.35)
 				end
-				local hpRatio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+				local hpRatio, hpLabel = 1, nil
+				if hum then
+					local hp, mx = hum.Health, hum.MaxHealth
+					if hp == math.huge then
+						hpRatio = 1
+						hpLabel = "∞"
+					elseif mx == math.huge then
+						hpRatio = (hp > 0) and 1 or 0
+					else
+						hpRatio = math.clamp(hp / math.max(mx, 1), 0, 1)
+					end
+					if not hpLabel then hpLabel = tostring(math.max(0, math.floor(hp + 0.5))) end
+				end
 				local hpColor = Color3.fromHSV(0.33 * hpRatio, 0.78, 1)
-				local hpOn = cfg.ShowHPBar ~= false
+				local hpOn = cfg.ShowHPBar ~= false and hum ~= nil
 				evis(sc.hpBack, hpOn); evis(sc.hpFill, hpOn)
 				if hpOn then
 					local hx = x - 8
@@ -3529,13 +3677,13 @@ do
 				local distSize = math.clamp(math.floor(tonumber(cfg.DistanceTextSize) or 12), 10, 24)
 				local itemSize = math.clamp(math.floor(tonumber(cfg.ItemTextSize) or 11), 10, 22)
 				local invSize = math.clamp(math.floor(tonumber(cfg.InventoryTextSize) or 10), 9, 18)
-				local hpTextOn = cfg.ShowHPText ~= false
+				local hpTextOn = cfg.ShowHPText ~= false and hum ~= nil
 				evis(sc.hpText, hpTextOn)
 				if hpTextOn then
 					esv(sc.hpText, "Position", u2(x - 8, y - 11))
 					esv(sc.hpText, "Size", u2(48, 14))
 					esv(sc.hpText, "TextSize", 10)
-					esv(sc.hpText, "Text", tostring(math.max(0, math.floor(hum.Health + 0.5))))
+					esv(sc.hpText, "Text", hpLabel or "")
 					esv(sc.hpText, "TextColor3", hpColor)
 					esv(sc.hpText, "TextTransparency", 1 - a)
 					esv(sc.hpText, "TextStrokeTransparency", 1 - a * 0.85)
@@ -3657,12 +3805,20 @@ do
 				end
 			end
 			if cfg.ShowNPCs then
-				for _, char in ipairs(espNpcCache) do
-					if char.Parent then
-						local hum = char:FindFirstChildOfClass("Humanoid")
-						local root = char:FindFirstChild("HumanoidRootPart")
-						if hum and root and (cfg.DeadCheck == false or not IsDead(char)) then
-							local nm = char:GetAttribute("DisplayName") or char.Name
+				for _, rec in ipairs(espNpcCache) do
+					local char = rec.char
+					if char and char.Parent and not espIsPlayerModel(char) then
+						local hum = rec.hum
+						if hum and not hum.Parent then hum = nil end
+						local ac = rec.ac
+						if ac and not ac.Parent then ac = nil end
+						if not hum then hum = char:FindFirstChildOfClass("Humanoid") end
+						if not hum and not ac then ac = char:FindFirstChildOfClass("AnimationController") end
+						local root = rec.root
+						if not root or not root.Parent then root = espFindRootPart(char) end
+						rec.hum, rec.ac, rec.root = hum, ac, root
+						if root and (hum or ac) and (cfg.DeadCheck == false or not hum or not IsDead(char)) then
+							local nm = char:GetAttribute("DisplayName") or rec.name or char.Name
 							active[char] = { char = char, hum = hum, root = root, name = tostring(nm), plr = nil, isNpc = true }
 						end
 					end
@@ -3695,17 +3851,16 @@ do
 		end)
 		task.spawn(function()
 			while espAlive() do
-				task.wait(3)
 				local cfg = espCfg()
 				if cfg.Enabled and cfg.ShowNPCs then
 					local list = {}
 					pcall(function()
 						for _, d in ipairs(workspace:GetDescendants()) do
-							if d:IsA("Model") and not Players:GetPlayerFromCharacter(d) then
-								local hum = d:FindFirstChildOfClass("Humanoid")
-								if hum and d:FindFirstChild("HumanoidRootPart") then
-									list[#list + 1] = d
-									if #list >= 80 then break end
+							if d:IsA("Model") then
+								local rec = espNpcInfo(d)
+								if rec then
+									list[#list + 1] = rec
+									if #list >= 120 then break end
 								end
 							end
 						end
@@ -3714,6 +3869,7 @@ do
 				elseif #espNpcCache > 0 then
 					espNpcCache = {}
 				end
+				task.wait(cfg.Enabled and cfg.ShowNPCs and 1.5 or 2)
 			end
 		end)
 		if getgenv then
@@ -4293,7 +4449,7 @@ do
 		disable = function() esp("Enabled", false) end,
 		config = {
 			MaxDistance = 2500, ShowPlayers = true, ShowNPCs = false, TeamCheck = true, UseTeamColor = true,
-			ShowBox = true, ShowCorners = true, ShowLine = true, ShowStick = true, ShowArrow = true, Gradient = true,
+			ShowBox = true, ShowHighlight = true, ShowCorners = true, ShowLine = true, ShowStick = true, ShowArrow = true, Gradient = true,
 			ShowName = true, ShowDistance = true, ShowHPBar = true, ShowHPText = true,
 			ShowEquippedItem = true, ShowInventory = false,
 			BoxThickness = 1, Opacity = 85,
@@ -4306,6 +4462,7 @@ do
 			{ key = "TeamCheck", type = "toggle", text = "队友检测", default = true },
 			{ key = "UseTeamColor", type = "toggle", text = "使用队伍颜色", default = true },
 			{ key = "ShowBox", type = "toggle", text = "方框", default = true },
+			{ key = "ShowHighlight", type = "toggle", text = "模型高亮", default = true },
 			{ key = "ShowCorners", type = "toggle", text = "四角边角", default = true },
 			{ key = "ShowLine", type = "toggle", text = "轨迹线", default = true },
 			{ key = "ShowStick", type = "toggle", text = "中轴竖线", default = true },
@@ -4801,7 +4958,7 @@ Main.langDict["en"] = {
   ["功能一览"] = "Features",
   ["使用提示"] = "Tips",
   ["更新说明"] = "Changelog",
-  ["2.7.3 更新"] = "2.7.3 Update",
+  ["2.7.4 更新"] = "2.7.4 Update",
   ["联系方式"] = "Contact",
   ["作者"] = "Author",
   ["Roblox 账号"] = "Roblox account",
@@ -4848,7 +5005,7 @@ Main.langDict["en"] = {
   ["@about"] = "Welcome to 巫 script — an all-in-one Roblox toolkit built on OasisUI. 9 themes, adjustable font, transparency, radius and animation speed; every module is off by default and can be enabled when needed.",
   ["@features"] = "70+ features across 11 categories: Basic, Movement, Visuals, Fun, Combat, Automation, Utilities, Server, Standalone, Game Scripts and Others. Modules with settings expand extra options.",
   ["@tips"] = "Tap the slim white bar on the left edge to open the UI, press \"-\" to collapse it back; RightShift also toggles. In Settings you can switch 9 themes and fonts (including the pixel font) and tune transparency, radius and animation speed; your layout is saved automatically in the WuScript folder.",
-  ["@update"] = "2.7.3: opening now morphs the window smoothly out of the slim side bar and closing shrinks it back; the bar follows the theme accent with lower opacity (no gray outline).",
+  ["@update"] = "2.7.4: ESP now supports model highlight (native Highlight contour follows distance gradient); NPC ESP rewritten for universal detection (Humanoid / AnimationController / tags, adaptive root) with accurate model bounding-box alignment and infinite-HP display.",
 }
 Main.langDict["th"] = {
   ["趣味功能"] = "สนุก",
@@ -4870,7 +5027,7 @@ Main.langDict["th"] = {
   ["功能一览"] = "ฟีเจอร์",
   ["使用提示"] = "คำแนะนำ",
   ["更新说明"] = "บันทึกการอัปเดต",
-  ["2.7.3 更新"] = "อัปเดต 2.7.3",
+  ["2.7.4 更新"] = "อัปเดต 2.7.4",
   ["联系方式"] = "ติดต่อ",
   ["作者"] = "ผู้พัฒนา",
   ["Roblox 账号"] = "บัญชี Roblox",
@@ -4917,7 +5074,7 @@ Main.langDict["th"] = {
   ["@about"] = "ยินดีต้อนรับสู่ 巫 script — เครื่องมือ Roblox แบบครบวงจรที่สร้างบน OasisUI มี 9 ธีม ปรับฟอนต์ ความโปร่งใส มุมโค้ง และความเร็วแอนิเมชันได้ ทุกโมดูลปิดไว้โดยค่าเริ่มต้น เปิดเมื่อต้องการ",
   ["@features"] = "ฟีเจอร์ 70+ รายการใน 11 หมวด โมดูลที่มีการตั้งค่าสามารถกางออกเพื่อปรับได้",
   ["@tips"] = "แตะแถบสีขาวด้านซ้ายเพื่อเปิด UI กด \"-\" เพื่อย่อกลับเป็นแถบ (RightShift ก็ใช้ได้) ในหน้าตั้งค่าสามารถสลับ 9 ธีมและฟอนต์ (รวมฟอนต์พิกเซล) ปรับความโปร่งใส มุมโค้ง และความเร็วแอนิเมชัน การตั้งค่าจะบันทึกอัตโนมัติในโฟลเดอร์ WuScript",
-  ["@update"] = "2.7.3: แอนิเมชันขยาย/ย่อหน้าต่างจากแถบด้านซ้ายแบบ morph นุ่มนวล เปลี่ยนสีแถบตามธีมและโปร่งใสขึ้น ไม่มีขอบเทา (แตะเพื่อเปิด UI กด \"-\" เพื่อย่อกลับ) แอนิเมชันเข้าหน้าต่างไวกว่าและมีชีวิตชีวา แก้ความเร็วแอนิเมชันธีมที่ช้าเกินไป",
+  ["@update"] = "2.7.4: ESP เพิ่มไฮไลต์โมเดล (Highlight ตาม轮廓และไล่สีตามระยะ) ปรับ NPC ESP ให้ตรวจจับทั่วไปและจัดกล่องตาม bounding box จริง รองรับเลือด ∞ (แตะเพื่อเปิด UI กด \"-\" เพื่อย่อกลับ) แอนิเมชันเข้าหน้าต่างไวกว่าและมีชีวิตชีวา แก้ความเร็วแอนิเมชันธีมที่ช้าเกินไป",
 }
 Main.langDict["vi"] = {
   ["趣味功能"] = "Giải trí",
@@ -4939,7 +5096,7 @@ Main.langDict["vi"] = {
   ["功能一览"] = "Tính năng",
   ["使用提示"] = "Hướng dẫn",
   ["更新说明"] = "Cập nhật",
-  ["2.7.3 更新"] = "Cập nhật 2.7.3",
+  ["2.7.4 更新"] = "Cập nhật 2.7.4",
   ["联系方式"] = "Liên hệ",
   ["作者"] = "Tác giả",
   ["Roblox 账号"] = "Tài khoản Roblox",
@@ -4986,7 +5143,7 @@ Main.langDict["vi"] = {
   ["@about"] = "Chào mừng đến 巫 script — bộ công cụ Roblox tất cả trong một dựa trên OasisUI. 9 chủ đề, tùy chỉnh phông chữ, độ trong suốt, bo góc và tốc độ hoạt ảnh; mọi mô-đun mặc định tắt, bật khi cần.",
   ["@features"] = "70+ tính năng trong 11 nhóm; mô-đun có cài đặt có thể mở ra để tinh chỉnh.",
   ["@tips"] = "Chạm thanh trắng mảnh bên trái để mở UI, nhấn \"-\" để thu về thanh (RightShift cũng được). Trong Cài đặt có thể đổi 9 chủ đề và phông chữ (gồm phông pixel), chỉnh độ trong suốt, bo góc và tốc độ hoạt ảnh; cấu hình tự lưu vào thư mục WuScript.",
-  ["@update"] = "2.7.3: hiệu ứng mở/thu gọn cửa sổ morph mượt từ thanh bên trái, thanh đổi theo màu chủ đề và trong hơn, bỏ viền xám (chạm để mở UI, nhấn \"-\" để thu lại); hiệu ứng vào giao diện nhanh và sinh động hơn; sửa tốc độ hoạt ảnh theme quá chậm.",
+  ["@update"] = "2.7.4: ESP thêm highlight theo mô hình (Highlight bám viền, đổi màu theo khoảng cách); NPC ESP viết lại nhận diện tổng quát và căn theo bounding box thật, hiển thị HP ∞ (chạm để mở UI, nhấn \"-\" để thu lại); hiệu ứng vào giao diện nhanh và sinh động hơn; sửa tốc độ hoạt ảnh theme quá chậm.",
 }
 Main.langDict["ja"] = {
   ["趣味功能"] = "お楽しみ",
@@ -5008,7 +5165,7 @@ Main.langDict["ja"] = {
   ["功能一览"] = "機能一覧",
   ["使用提示"] = "使い方",
   ["更新说明"] = "更新履歴",
-  ["2.7.3 更新"] = "2.7.3 更新",
+  ["2.7.4 更新"] = "2.7.4 更新",
   ["联系方式"] = "お問い合わせ",
   ["作者"] = "作者",
   ["Roblox 账号"] = "Roblox アカウント",
@@ -5055,7 +5212,7 @@ Main.langDict["ja"] = {
   ["@about"] = "巫 script へようこそ — OasisUI をベースにした Roblox のオールインワンツールです。9 種類のテーマ、フォント・透明度・角丸・アニメーション速度を調整可能。すべてのモジュールは初期状態でオフ、必要な時にオンにできます。",
   ["@features"] = "11 カテゴリ・70 以上の機能を搭載。設定のあるモジュールは展開して調整できます。",
   ["@tips"] = "左端の細い白いバーをタップで UI 展開、\"-\" でバーに収納（RightShift も切替可）。設定で 9 テーマとフォント（ピクセルフォント含む）を切替、透明度・角丸・アニメーション速度を調整できます。設定は WuScript フォルダに自動保存されます。",
-  ["@update"] = "2.7.3: 左端のバーからウィンドウが滑らかにモーフ展開し、閉じるとバーへ縮小。バーはテーマアクセント色に追従し薄めの不透明度に（灰色の枠を削除）（タップで UI 展開、\"-\" でバーに収納）。より軽快で弾むような登場アニメーションに改善。テーマのアニメーション速度が遅すぎる問題を修正。",
+  ["@update"] = "2.7.4: ESP にモデルハイライト追加（Highlight がモデル輪郭に追従、距離でグラデーション）。NPC ESP を汎用検出に刷新し、実バウンディングボックスで整列、∞ HP 表示に対応（タップで UI 展開、\"-\" でバーに収納）。より軽快で弾むような登場アニメーションに改善。テーマのアニメーション速度が遅すぎる問題を修正。",
 }
 Main.langDict["ko"] = {
   ["趣味功能"] = "재미",
@@ -5077,7 +5234,7 @@ Main.langDict["ko"] = {
   ["功能一览"] = "기능 목록",
   ["使用提示"] = "사용 팁",
   ["更新说明"] = "업데이트 내역",
-  ["2.7.3 更新"] = "2.7.3 업데이트",
+  ["2.7.4 更新"] = "2.7.4 업데이트",
   ["联系方式"] = "연락처",
   ["作者"] = "제작자",
   ["Roblox 账号"] = "Roblox 계정",
@@ -5124,7 +5281,7 @@ Main.langDict["ko"] = {
   ["@about"] = "巫 script에 오신 것을 환영합니다 — OasisUI 기반의 Roblox 올인원 도구입니다. 9가지 테마, 글꼴·투명도·모서리·애니메이션 속도 조절 가능; 모든 모듈은 기본적으로 꺼져 있으며 필요할 때 켜면 됩니다.",
   ["@features"] = "11개 카테고리 70개 이상 기능. 설정이 있는 모듈은 펼쳐서 조정할 수 있습니다.",
   ["@tips"] = "왼쪽 얇은 흰색 바를 탭해 UI를 열고 \"-\" 로 접으세요(RightShift도 가능). 설정에서 9가지 테마와 글꼴(픽셀 글꼴 포함)을 바꾸고 투명도·모서리·애니메이션 속도를 조절할 수 있으며, 설정은 WuScript 폴더에 자동 저장됩니다.",
-  ["@update"] = "2.7.3: 왼쪽 바에서 창이 부드럽게 모프 확장되고 닫으면 다시 바으로 축소. 바는 테마 강조색을 따르며 더 투명하게(회색 테두리 제거)(탭하면 UI 확장, \"-\" 로 바에 접기). 더 빠르고 생동감 있는 등장 애니메이션. 테마 애니메이션 속도가 너무 느리던 문제 수정.",
+  ["@update"] = "2.7.4: ESP 모델 하이라이트 추가(Highlight가 모델 윤곽을 따라가며 거리 그라데이션). NPC ESP를 범용 감지로 재작성하고 실제 바운딩 박스로 정렬, 무한 HP ∞ 표시 지원(탭하면 UI 확장, \"-\" 로 바에 접기). 더 빠르고 생동감 있는 등장 애니메이션. 테마 애니메이션 속도가 너무 느리던 문제 수정.",
 }
 Main.langDict["wy"] = {
   ["趣味功能"] = "戲樂",
@@ -5146,7 +5303,7 @@ Main.langDict["wy"] = {
   ["功能一览"] = "功能總覽",
   ["使用提示"] = "使用要訣",
   ["更新说明"] = "更新記",
-  ["2.7.3 更新"] = "2.7.3 更新",
+  ["2.7.4 更新"] = "2.7.4 更新",
   ["联系方式"] = "聯絡",
   ["作者"] = "作者",
   ["Roblox 账号"] = "Roblox 帳號",
@@ -5193,13 +5350,13 @@ Main.langDict["wy"] = {
   ["@about"] = "歡迎使用 巫 script，乃 Roblox 一體之器也。其面基於 OasisUI，備九套主題，字體、通透、圓角、動速皆可自調；諸功能模組皆默閉，需時而啟，安危可握。",
   ["@features"] = "腳本內置七十餘功能，分十一類；帶設置者展其可調之參。",
   ["@tips"] = "點左側白條展開界面，按「−」收歸白條（RightShift 亦可）。設置中可易九套主題與字體（含像素字），調通透、圓角、動速；配置自存於 WuScript 之冊。",
-  ["@update"] = "2.7.3 更新：展時窗口自左側長條平滑形變而開，收時緩緩縮歸長條；長條隨主題之色而稍透，去其灰邊。",
+  ["@update"] = "2.7.4 更新：展時窗口自左側長條平滑形變而開，收時緩緩縮歸長條；長條隨主題之色而稍透，去其灰邊。",
 }
 Main.langDict["zh"] = {
   ["@about"] = "欢迎使用 巫 script —— 一款面向 Roblox 的一体化辅助工具。界面基于 OasisUI 打造，支持 9 套主题以及字体、透明度、圆角、动画速度自由调节；所有功能模块默认关闭、按需开启，安全可控。",
   ["@features"] = "脚本内置 70+ 个功能，覆盖 11 大分类：基础功能、移动功能、视觉、趣味功能、战斗、自动化、实用工具、服务器、独立项目、游戏脚本与其他功能。带设置项的功能可展开调节参数。",
   ["@tips"] = "点击左侧白色长条展开界面，按窗口「-」键收回白条（RightShift 也可切换）。设置页可切换 9 套主题和字体（含像素字体），调整透明度、圆角与动画速度；配置自动保存到 WuScript 目录。",
-  ["@update"] = "2.7.3 更新：展开时窗口从左侧长条平滑形变展开为主 UI，收缩时缓缓缩回长条；长条跟随主题色并降低不透明度（去掉灰色描边）；版本补丁。",
+  ["@update"] = "2.7.4 更新：ESP 新增模型高亮（原生 Highlight 贴合模型轮廓）；NPC 透视重写为通用识别（Humanoid/AnimationController/标签、Root 自适应）并用真实包围盒对齐，支持无限血量 ∞。",
 }
 
 -- 设置页（OasisUI 自带文字）多语言：英文键 → 译文；en 直接用英文
@@ -6271,10 +6428,10 @@ function Main.refreshBlur()
 	if not b then return end
 	if want then
 		b.Enabled = true
-		TweenService:Create(b, TweenInfo.new(1.4, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = target }):Play()
+		TweenService:Create(b, TweenInfo.new(0.55, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = target }):Play()
 	else
-		TweenService:Create(b, TweenInfo.new(1.1, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = 0 }):Play()
-		task.delay(1.15, function()
+		TweenService:Create(b, TweenInfo.new(0.4, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = 0 }):Play()
+		task.delay(0.45, function()
 			if not ((Main.blurSrc.gate == true) or (Main.glassBlurOn and Main.blurSrc.ui == true)) and b and b.Parent then
 				b.Enabled = false
 			end
@@ -6927,9 +7084,9 @@ function Main.sweepOasis(host, dur)
 			NumberSequenceKeypoint.new(1, 1),
 		}),
 	}, shine)
-	local tw = TweenService:Create(shine, TweenInfo.new(dur or 3.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Position = UDim2.new(1.15, 0, 0, 0) })
+	local tw = TweenService:Create(shine, TweenInfo.new(dur or 2.2, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut), { Position = UDim2.new(1.15, 0, 0, 0) })
 	tw.Completed:Connect(function() if shine and shine.Parent then shine:Destroy() end end)
-	tw:Play()
+	task.delay(0.18, function() if shine.Parent then tw:Play() end end)
 end
 
 function Main.applyTextCrisp(gui)
@@ -7073,7 +7230,7 @@ function Main.fixLabelWidths(gui)
 	end
 end
 
--- 展开动画：功能逐个从稍大、透明的状态落到卡片上
+-- 展开动画：功能逐个从稍小、透明的状态柔和地浮到卡片上
 do
 	local origin = setmetatable({}, { __mode = "k" }) -- 记住原始透明度，动画中途重播也不会记错
 	local activeFade = setmetatable({}, { __mode = "k" }) -- 每个对象当前淡入 Tween，重播时先取消避免抖动
@@ -7118,7 +7275,7 @@ do
 			local oldS = activeScale[scale]
 			if oldS then pcall(function() oldS:Cancel() end) end
 			activeScale[scale] = nil
-			scale.Scale = 0.90 -- 更明显的弹性浮出，配合快速曲线不拖沓
+			scale.Scale = 0.96 -- 幅度小一点，落得柔和
 		end
 		for o in pairs(goals) do
 			local oldT = activeFade[o]
@@ -7127,18 +7284,18 @@ do
 		end
 		task.delay(delay, function()
 			if scale and scale.Parent then
-				local tw = TweenService:Create(scale, TweenInfo.new(0.30, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+				local tw = TweenService:Create(scale, TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 })
 				activeScale[scale] = tw
 				tw:Play()
 			end
 			for o, goal in pairs(goals) do
 				if stamp[o] == mine then
-					local tw = TweenService:Create(o, TweenInfo.new(0.20, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), goal)
+					local tw = TweenService:Create(o, TweenInfo.new(0.3, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), goal)
 					activeFade[o] = tw
 					tw:Play()
 				end
 			end
-			task.delay(0.36, function()
+			task.delay(0.5, function()
 				for o in pairs(goals) do
 					if stamp[o] == mine then origin[o], stamp[o] = nil, nil end
 				end
@@ -7162,7 +7319,7 @@ do
 	function Main.playPlace(card)
 		if Main.animOn == false then return end
 		for i, row in ipairs(rowsOf(card)) do
-			pcall(place, row, 0.03 + math.min(i - 1, 14) * 0.018)
+			pcall(place, row, 0.04 + math.min(i - 1, 14) * 0.024)
 		end
 	end
 
@@ -7170,7 +7327,7 @@ do
 	function Main.playEntrance(pageFrame)
 		if Main.animOn == false or not pageFrame then return end
 		local step = 0
-		local function at() step += 1 return math.min(step - 1, 10) * 0.016 end
+		local function at() step += 1 return math.min(step - 1, 10) * 0.024 end
 		for _, col in ipairs(pageFrame:GetChildren()) do
 			if col:IsA("GuiObject") and col.Name:sub(1, 6) == "Column" and col.Visible then
 				local cards = {}
@@ -7243,17 +7400,91 @@ function Main.refreshLangButtonStyle()
 	end)
 end
 
+-- ---------- 弹窗动画：整体淡入轻弹，关闭时反向；输错时轻晃 ----------
+do
+	local shown = setmetatable({}, { __mode = "k" }) -- 记住每个弹窗原本的透明度
+
+	local function tween(o, time, goal, style, dir)
+		TweenService:Create(o, TweenInfo.new(time, style or Enum.EasingStyle.Sine, dir or Enum.EasingDirection.Out), goal):Play()
+	end
+
+	local function collect(root)
+		local list = {}
+		local function add(o, p)
+			local v = o[p]
+			if v < 1 then list[#list + 1] = { o, p, v } end
+		end
+		local function visit(o)
+			if o:IsA("GuiObject") then
+				add(o, "BackgroundTransparency")
+				if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then
+					add(o, "TextTransparency")
+					add(o, "TextStrokeTransparency")
+				end
+				if o:IsA("ImageLabel") or o:IsA("ImageButton") then add(o, "ImageTransparency") end
+			elseif o:IsA("UIStroke") then
+				add(o, "Transparency")
+			end
+		end
+		visit(root)
+		for _, d in ipairs(root:GetDescendants()) do visit(d) end
+		return list
+	end
+
+	local function popScale(card)
+		return card:FindFirstChild("WuPopScale") or new("UIScale", { Name = "WuPopScale" }, card)
+	end
+
+	function Main.dialogIn(dim, card)
+		local items = collect(dim)
+		shown[card] = items
+		if Main.animOn == false then return end
+		for _, it in ipairs(items) do it[1][it[2]] = 1 end
+		local sc = popScale(card)
+		sc.Scale = 0.9
+		tween(sc, 0.5, { Scale = 1 }, Enum.EasingStyle.Back)
+		for _, it in ipairs(items) do tween(it[1], 0.28, { [it[2]] = it[3] }) end
+	end
+
+	function Main.dialogOut(dim, card, done)
+		if Main.animOn == false then done() return end
+		tween(popScale(card), 0.2, { Scale = 0.95 }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		for _, it in ipairs(shown[card] or collect(dim)) do
+			if it[1].Parent then tween(it[1], 0.2, { [it[2]] = 1 }, Enum.EasingStyle.Sine, Enum.EasingDirection.In) end
+		end
+		task.delay(0.21, done)
+	end
+
+	function Main.shake(card)
+		if Main.animOn == false or card:GetAttribute("WuShaking") then return end
+		card:SetAttribute("WuShaking", true)
+		local home = card.Position
+		task.spawn(function()
+			for _, dx in ipairs({ -12, 10, -7, 5, -2, 0 }) do
+				if not card.Parent then return end
+				tween(card, 0.055, { Position = home + UDim2.fromOffset(dx, 0) }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+				task.wait(0.055)
+			end
+			card:SetAttribute("WuShaking", false)
+		end)
+	end
+end
+
 function Main.openLangDialog()
 	if Main.langGui then pcall(function() Main.langGui:Destroy() end) Main.langGui = nil end
 	local sg = new("ScreenGui", { Name = "WuLangPicker", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 3100 })
 	pcall(function() if syn and syn.protect_gui then syn.protect_gui(sg) end end)
 	sg.Parent = UI.guiParent()
 	Main.langGui = sg
+	local dim, card
+	local closing = false
 	local function close()
-		pcall(function() sg:Destroy() end)
+		if closing then return end
+		closing = true
 		if Main.langGui == sg then Main.langGui = nil end
+		Main.dialogOut(dim, card, function() pcall(function() sg:Destroy() end) end)
 	end
-	local dim = new("TextButton", {
+	dim = new("TextButton", {
 		Size = UDim2.fromScale(1, 1),
 		BackgroundColor3 = Color3.new(0, 0, 0),
 		BackgroundTransparency = 0.45,
@@ -7266,7 +7497,7 @@ function Main.openLangDialog()
 
 	local vp = (WS.CurrentCamera and WS.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
 	local cardW = math.min(300, math.floor(vp.X * 0.8))
-	local card = new("Frame", {
+	card = new("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromOffset(cardW, 0),
@@ -7357,6 +7588,7 @@ function Main.openLangDialog()
 	})
 	corner(closeBtn, 8)
 	closeBtn.MouseButton1Click:Connect(function() playClickSfx() close() end)
+	Main.dialogIn(dim, card)
 end
 
 function Main.addLangButton(gui)
@@ -7421,9 +7653,40 @@ function Main.addLangButton(gui)
 	end)
 end
 
+-- ---------- 开关滑块：滑动时果冻般拉伸一下（库里只做了平移） ----------
+do
+	local busy = setmetatable({}, { __mode = "k" })
+	local function hook(track)
+		local knob = track.Parent and track:FindFirstChildOfClass("Frame")
+		if not knob or knob:GetAttribute("WuJelly") then return end
+		knob:SetAttribute("WuJelly", true)
+		local base = knob.Size
+		knob:GetPropertyChangedSignal("Position"):Connect(function()
+			if busy[knob] or Main.animOn == false or not Main.alive then return end
+			busy[knob] = true
+			TweenService:Create(knob, TweenInfo.new(0.09, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Size = base + UDim2.fromOffset(3, -1) }):Play()
+			task.delay(0.09, function()
+				if knob.Parent then
+					TweenService:Create(knob, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = base }):Play()
+				end
+				task.delay(0.2, function() busy[knob] = nil end)
+			end)
+		end)
+	end
+	function Main.hookSwitches(gui)
+		for _, d in ipairs(gui:GetDescendants()) do
+			if d.Name == "Switch" and d:IsA("Frame") then hook(d) end
+		end
+		gui.DescendantAdded:Connect(function(d)
+			if d.Name == "Switch" and d:IsA("Frame") then task.defer(hook, d) end
+		end)
+	end
+end
+
 function Main.setupEntranceAnims(gui)
 	if not gui or Main._entranceHooked then return end
 	Main._entranceHooked = true
+	Main.hookSwitches(gui)
 	for _, d in ipairs(gui:GetDescendants()) do
 		if d:IsA("Frame") and d.Name == "Page" then
 			local page = d
@@ -7622,12 +7885,12 @@ function Main.enhanceOasis()
 			Main.refreshBlur()
 			if panel.Visible then
 				playOpenSfx()
-				Main.sweepOasis(panel, 3.6)
+				Main.sweepOasis(panel)
 			end
 			Main.styleOasisBall(gui, panel)
 		end)
 
-		Main.sweepOasis(panel, 4.0)
+		Main.sweepOasis(panel)
 	end)
 end
 
@@ -7715,9 +7978,6 @@ function Main.keyGate(onOk)
 	new("UIPadding", { PaddingTop = UDim.new(0, 20), PaddingBottom = UDim.new(0, 18), PaddingLeft = UDim.new(0, 20), PaddingRight = UDim.new(0, 20) }, dlg)
 	new("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, dlg)
 
-	local pop = new("UIScale", { Scale = 0.92 }, dlg)
-	TweenService:Create(pop, TweenInfo.new(1.5, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { Scale = 1 }):Play()
-
 	new("TextLabel", { Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, Text = Config.Name .. " · OasisUI", TextColor3 = RGB(246, 248, 255), Font = Enum.Font.GothamBold, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 1 }, dlg)
 	local box = new("TextBox", {
 		Size = UDim2.new(1, 0, 0, 34),
@@ -7740,17 +8000,23 @@ function Main.keyGate(onOk)
 
 	local msg = new("TextLabel", { Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, Text = "", TextColor3 = Config.Status.err, Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 3 }, dlg)
 
+	local leaving = false
 	local function try()
+		if leaving then return end
 		if validKey(box.Text) then
+			leaving = true
 			writef(Config.Files.Key, trim(box.Text))
 			writef(Config.Files.ForceKey, "")
-			sg:Destroy()
-			Main.gate = nil
 			Main.blurSrc.gate = false
 			Main.refreshBlur()
-			onOk()
+			Main.dialogOut(dim, dlg, function()
+				sg:Destroy()
+				Main.gate = nil
+				if Main.alive then onOk() end
+			end)
 		else
 			msg.Text = "卡密错误，请重试"
+			Main.shake(dlg)
 		end
 	end
 
@@ -7774,6 +8040,7 @@ function Main.keyGate(onOk)
 	gbtn("进入", true, try)
 	gbtn("复制联系", false, function() msg.TextColor3 = Config.Status.ok msg.Text = copyText(Config.Contact) and ("已复制：" .. Config.Contact) or Config.Contact end)
 	box.FocusLost:Connect(function(enter) if enter then try() end end)
+	Main.dialogIn(dim, dlg)
 end
 
 -- ---------- 状态与功能联动 ----------
@@ -8022,11 +8289,10 @@ function Main.showProjectDialog(projName, statusKey, meta, onContinue)
 		Text = "",
 		AutoButtonColor = false,
 		BackgroundColor3 = Color3.new(0, 0, 0),
-		BackgroundTransparency = 1,
+		BackgroundTransparency = 0.48,
 		BorderSizePixel = 0,
 		Size = UDim2.fromScale(1, 1),
 	}, sg)
-	TweenService:Create(dim, TweenInfo.new(0.2, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), { BackgroundTransparency = 0.48 }):Play()
 
 	local dlg = new("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
@@ -8047,9 +8313,6 @@ function Main.showProjectDialog(projName, statusKey, meta, onContinue)
 	}, dlg)
 	new("UIPadding", { PaddingTop = UDim.new(0, 18), PaddingBottom = UDim.new(0, 16), PaddingLeft = UDim.new(0, 18), PaddingRight = UDim.new(0, 18) }, dlg)
 	new("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder }, dlg)
-
-	local pop = new("UIScale", { Scale = 0.92 }, dlg)
-	TweenService:Create(pop, TweenInfo.new(0.24, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), { Scale = 1 }):Play()
 
 	-- 顶部状态小球 + 标题
 	local head = new("Frame", { Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = 1 }, dlg)
@@ -8092,9 +8355,7 @@ function Main.showProjectDialog(projName, statusKey, meta, onContinue)
 	local function closeDlg(cb)
 		if closing then return end
 		closing = true
-		pcall(function() TweenService:Create(pop, TweenInfo.new(0.16, Enum.EasingStyle.Sine, Enum.EasingDirection.In), { Scale = 0.94 }):Play() end)
-		pcall(function() TweenService:Create(dim, TweenInfo.new(0.16, Enum.EasingStyle.Sine, Enum.EasingDirection.In), { BackgroundTransparency = 1 }):Play() end)
-		task.delay(0.17, function()
+		Main.dialogOut(dim, dlg, function()
 			if sg and sg.Parent then pcall(function() sg:Destroy() end) end
 			if Main.projDlgGui == sg then Main.projDlgGui = nil end
 			if type(cb) == "function" then cb() end
@@ -8137,6 +8398,7 @@ function Main.showProjectDialog(projName, statusKey, meta, onContinue)
 		playClickSfx()
 		closeDlg(nil)
 	end)
+	Main.dialogIn(dim, dlg)
 end
 
 -- 给「独立项目」的按钮挂载对应颜色的状态小球（贴合 UI 背景）
@@ -10036,7 +10298,7 @@ Main.welcomeText = {
 	about = "欢迎使用 巫 script —— 一款面向 Roblox 的一体化辅助工具。界面基于 OasisUI 打造，支持 9 套主题以及字体、透明度、圆角、动画速度自由调节；所有功能模块默认关闭、按需开启，安全可控。\n本版由 wu 维护，持续修复问题并打磨细节。如果你在使用过程中遇到问题，或者有想要的新功能、新建议，欢迎随时通过下方的联系方式找到作者。",
 	features = "脚本内置 70+ 个功能，覆盖 11 大分类：基础功能、移动功能、视觉、趣味功能、战斗、自动化、实用工具、服务器、独立项目、游戏脚本与其他功能。带设置项的功能可展开调节参数。",
 	tips = "按 RightShift 可以随时显示或隐藏主窗口，也可以点击屏幕上的悬浮球打开界面。设置页里可以一键切换 9 套主题——蓝宝石、黑曜石、午夜蓝、深海、翡翠、琥珀、绯红、玫瑰、纸白，还能选择 Nunito 等字体，调整窗口透明度、圆角与动画速度。\n界面配置会自动保存到 WuScript 目录，下次启动自动恢复；「关于」页可以一键启动或停止全部功能、重置卡密与卸载脚本。首次使用需要输入卡密，验证通过后会自动记住，无需重复输入。",
-	update = "2.7.3 更新：展开时窗口从左侧长条平滑形变展开为主 UI，收缩时缓缓缩回长条；长条跟随主题色并降低不透明度（去掉灰色描边）；版本补丁。",
+	update = "2.7.4 更新：ESP 新增模型高亮（原生 Highlight 贴合模型轮廓）；NPC 透视重写为通用识别（Humanoid/AnimationController/标签、Root 自适应）并用真实包围盒对齐，支持无限血量 ∞。",
 }
 
 function Main.buildWelcome(window)
@@ -10064,7 +10326,7 @@ function Main.buildWelcome(window)
 	-- 下方：更新说明
 	local upd = tab:Section({ Title = Main.tr("更新说明"), Icon = "scroll-text" })
 	Main.langReg("更新说明", function(t) upd:SetTitle(t) end)
-	para(upd, "2.7.3 更新", "@update")
+	para(upd, "2.7.4 更新", "@update")
 
 	-- 下方：联系方式（作者 / QQ / Roblox 账号 + 复制按钮）
 	local contact = tab:Section({ Title = Main.tr("联系方式"), Icon = "message-circle" })
@@ -10670,7 +10932,7 @@ function Main.build(onProgress)
 	glassMod:Button({ Title = "试听开关音效", Callback = function() playToggleSfx(true) end })
 	glassMod:Button({ Title = "试听点击音效", Callback = function() playClickSfx() end })
 	glassMod:Button({ Title = "试听开窗音效", Callback = function() playOpenSfx() end })
-	glassMod:Button({ Title = "预览扫光", Callback = function() playClickSfx() Main.sweepOasis(Main.oasisPanel, 3.6) end })
+	glassMod:Button({ Title = "预览扫光", Callback = function() playClickSfx() Main.sweepOasis(Main.oasisPanel) end })
 	glassMod:Toggle({ Title = Main.tr("更多界面动画"), Description = "Logo 漂浮扫光、卡片入场、小球呼吸", Default = Main.animOn, Flag = "wu_anim", Callback = function(v)
 		Main.animOn = v and true or false
 		Main.keep()
