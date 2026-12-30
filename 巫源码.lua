@@ -1,8 +1,9 @@
---[[ 巫 script · OasisUI 版（优化版 2.7.4）
+--[[ 巫 script · OasisUI 版（优化版 2.7.5）
   界面：OasisUI（https://github.com/Mold53/OasisUI）
   分区：1 环境/Config  2 工具  3 白名单  4 适配层(通知/确认/HUD/Perf)  5 功能注册表
         6 功能模块（全部默认关闭）  7 游戏脚本  8 OasisUI 界面与启动
   新增功能：在「6 功能模块」里写 reg({ id=, name=, desc=, category=, enable=, disable= })，界面会自动生成对应控件。
+  2.7.5：新增「anti kick（通用防踢）」：自动拦截本地 Kick / Shutdown / Destroy，监听断线原因与系统提示；可选防挂机、本地传送拦截；自动适配执行器能力。
   2.7.4：ESP 新增模型高亮（Highlight 贴合模型轮廓，跟随距离渐变与开关）；NPC 透视重写为通用识别（Humanoid / AnimationController / 标签，Root 自适应）并用模型真实包围盒对齐；支持无限血量显示 ∞。
   2.7.0：新增趣味功能分类与一批辅助功能；修复状态小球、启动弹窗、画面模糊等问题。
   2.6.3：欢迎页置顶并默认打开（上文字 → 中 Logo → 下更新说明与联系方式）；主题完全跟随 OasisUI；
@@ -24,7 +25,7 @@ env.__WU_UI = nil
 -- ===================== 1. Config =====================
 local RGB = Color3.fromRGB
 local Config = {
-	Name = "巫 script", Version = "2.7.4", UIVersion = "OasisUI", Author = "wu",
+	Name = "巫 script", Version = "2.7.5", UIVersion = "OasisUI", Author = "wu",
 	QQ = "3600136747", Contact = "3600136747", Roblox = "GOTUXT",
 	Key = "by wu",
 	Whitelist = { Enabled = true, UserIds = {}, Names = { "AK91_JB", "9191ccd", "GOTUXT", "magegg207", "jojoak98kj" } },
@@ -34,7 +35,7 @@ local Config = {
 	IntroAnim = {
 		Enabled = true,
 		Title = "巫 script",
-		Subtitle = "by wu · v2.7.4",
+		Subtitle = "by wu · v2.7.5",
 		SoundId = "rbxassetid://1845405968",
 		SoundStart = 0,
 		SoundDuration = 6.0,
@@ -2499,37 +2500,7 @@ do
 		    StickColor = Color3.fromRGB(255, 255, 255)
 		}
 		
-		--// ==================================================
-		--// 1.5 ANTI-KICK OTIMIZADO (SEM TRAVAMENTO) - MELHORADO
-		--// ==================================================
-		
-		local AntiKickEnabled = true
-		
-		task.spawn(function()
-		    if not AntiKickEnabled then return end
-		    
-		    local function softAntiKick()
-		        pcall(function()
-		            local players = game:GetService("Players")
-		            local lp = players.LocalPlayer
-		            
-		            if lp then
-		                pcall(function()
-		                    local oldKick = lp.Kick
-		                    if oldKick then
-		                        lp.Kick = function() return nil end
-		                    end
-		                end)
-		            end
-		        end)
-		    end
-		    
-		    softAntiKick()
-		    
-		    while AntiKickEnabled and task.wait(30) do
-		        softAntiKick()
-		    end
-		end)
+		--// 旧版常驻 Anti-Kick 已移除；改由「anti kick（通用防踢）」模块统一管理（可开关/可恢复）
 		
 		--// ==================================================
 		--// 1.6 BYPASS PARA ADONIS ANTI-CHEAT (NOVO)
@@ -4504,36 +4475,253 @@ do
 			esp("ShowStick", false)
 		end })
 
-	reg({
-		id = "antikick", name = "Anti-Kick", category = "自动化",
-		enable = function()
-			getgenv().WuAntiCheat = getgenv().WuAntiCheat or { Enabled = true, AntiKickEnabled = true }
-			getgenv().WuAntiCheat.Enabled = true
-			_G.AdonisBypass = true
-			pcall(function() if me.Kick then me.Kick = function() end end end)
-			if not getgenv().WuNamecallHooked then
-				pcall(function()
+	-- ---------- anti kick（通用防踢）：自动适配 + 简版一键防御 ----------
+	do
+		local function __wuAntiKickModule()
+			local oldState = getgenv and getgenv().__WU_ANTIKICK
+			if type(oldState) == "table" and type(oldState.cleanup) == "function" then pcall(oldState.cleanup) end
+
+			local state = {
+				enabled = false, hooked = false, mode = "none", kickHooked = false,
+				blocked = 0, kicks = 0, destroys = 0, shutdowns = 0, teleports = 0,
+				notices = 0, errors = 0, afkNudges = 0,
+				antiAfk = false, blockTeleport = false,
+				lastError = nil, lastNotice = nil, lastKick = nil,
+				log = {}, hookError = nil,
+			}
+			if getgenv then getgenv().__WU_ANTIKICK = state end
+
+			local function alive()
+				return state.enabled and (not getgenv or getgenv().__WU_ANTIKICK == state)
+			end
+			local function addLog(kind, text)
+				state.log[#state.log + 1] = { t = os.date("%H:%M:%S"), kind = kind, text = tostring(text or ""):sub(1, 240) }
+				while #state.log > 20 do table.remove(state.log, 1) end
+			end
+			local lastNotify = {}
+			local function notify(title, text, level)
+				local key, now = title .. "|" .. text, os.clock()
+				if lastNotify[key] and now - lastNotify[key] < 2 then return end
+				lastNotify[key] = now
+				pcall(Notify.push, title, text, level or "info")
+			end
+			local function hasAny(s, list)
+				for _, w in ipairs(list) do
+					if string.find(s, w, 1, true) then return true end
+				end
+				return false
+			end
+			local function classify(text)
+				local s = string.lower(tostring(text or ""))
+				if hasAny(s, { "exploit", "anti-cheat", "anticheat", "cheat", "inject", "hack" }) then return "反作弊" end
+				if hasAny(s, { "ban hammer", "banned", "ban", "suspend" }) then return "封禁" end
+				if hasAny(s, { "vote", "kicked by", "removed by", "admin" }) then return "投票/管理" end
+				if hasAny(s, { "afk", "inactiv", "idle" }) then return "挂机" end
+				if hasAny(s, { "connection", "disconnect", "lost", "timeout", "network" }) then return "连接中断" end
+				if hasAny(s, { "kick", "removed" }) then return "踢出" end
+				return "服务器提示"
+			end
+			local function recordNotice(text, source)
+				text = tostring(text or "")
+				if text == "" then return end
+				local kind = classify(text)
+				state.notices = state.notices + 1
+				state.lastNotice = { text = text:sub(1, 300), kind = kind, source = source or "unknown", time = os.date("%H:%M:%S") }
+				addLog("notice", "[" .. source .. "/" .. kind .. "] " .. text:sub(1, 200))
+				task.defer(notify, "anti kick", "捕获" .. kind .. "提示：" .. text:sub(1, 80), "warn")
+			end
+			local function recordError(text)
+				text = tostring(text or "")
+				if text == "" or (state.lastError and state.lastError.text == text) then return end
+				local kind = classify(text)
+				state.errors = state.errors + 1
+				state.lastError = { text = text:sub(1, 300), kind = kind, time = os.date("%H:%M:%S") }
+				addLog("error", "[" .. kind .. "] " .. text:sub(1, 200))
+				task.defer(notify, "anti kick", "服务器断线/踢出提示：" .. text:sub(1, 80), "warn")
+			end
+			local function scanError()
+				if not alive() then return end
+				local ok, msg = pcall(function() return game:GetService("GuiService"):GetErrorMessage() end)
+				if ok and type(msg) == "string" and msg ~= "" then recordError(msg) end
+			end
+
+			local function removeHook()
+				local mt, old, wrapper = state.hookMt, state.hookOld, state.hookWrapper
+				if mt and wrapper and mt.__namecall == wrapper then
+					pcall(function()
+						local was = nil
+						if type(isreadonly) == "function" then
+							local okr, r = pcall(isreadonly, mt)
+							if okr then was = r end
+						end
+						if type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
+						mt.__namecall = old
+						if was ~= nil and type(setreadonly) == "function" then pcall(setreadonly, mt, was) end
+					end)
+				end
+				state.hookMt, state.hookOld, state.hookWrapper = nil, nil, nil
+				state.hooked = state.kickHooked or false
+				state.mode = state.kickHooked and "kickfunc" or "none"
+			end
+
+			state.cleanup = function()
+				state.enabled = false
+				if state.conn then pcall(function() state.conn:Disconnect() end) state.conn = nil end
+				removeHook()
+			end
+
+			local function installHook()
+				if state.hooked then return end
+				local ok, err = pcall(function()
+					assert(type(getrawmetatable) == "function", "缺少 getrawmetatable")
+					assert(type(newcclosure) == "function", "缺少 newcclosure")
+					assert(type(getnamecallmethod) == "function", "缺少 getnamecallmethod")
 					local mt = getrawmetatable(game)
 					local old = mt.__namecall
-					setreadonly(mt, false)
-					mt.__namecall = newcclosure(function(self, ...)
-						local method = getnamecallmethod()
-						if getgenv().WuAntiCheat and getgenv().WuAntiCheat.Enabled then
-							if method == "Kick" or method == "kick" then return nil end
-							if method == "FireServer" or method == "InvokeServer" then
-								local n = string.lower(tostring(self))
-								if string.find(n, "adonis") or string.find(n, "anticheat") then return nil end
+					assert(type(old) == "function", "无法读取 __namecall")
+					local was = nil
+					if type(isreadonly) == "function" then
+						local okr, r = pcall(isreadonly, mt)
+						if okr then was = r end
+					end
+					if type(setreadonly) == "function" then pcall(setreadonly, mt, false) end
+					local wrapper = newcclosure(function(self, ...)
+						if alive() then
+							local method = getnamecallmethod()
+							if method == "Kick" and self == me then
+								state.kicks = state.kicks + 1
+								state.blocked = state.blocked + 1
+								local msg = ...
+								state.lastKick = { time = os.date("%H:%M:%S"), message = tostring(msg or "") }
+								addLog("block", "拦截本地 Kick：" .. tostring(msg or ""))
+								task.defer(notify, "anti kick", "已拦截本地 Kick 调用", "success")
+								return nil
+							elseif method == "Destroy" and (self == me or (me.Character and self == me.Character)) then
+								state.destroys = state.destroys + 1
+								state.blocked = state.blocked + 1
+								addLog("block", self == me and "拦截本地 Player:Destroy" or "拦截本地 Character:Destroy")
+								task.defer(notify, "anti kick", "已拦截本地 Destroy 调用", "success")
+								return nil
+							elseif method == "Shutdown" and self == game then
+								state.shutdowns = state.shutdowns + 1
+								state.blocked = state.blocked + 1
+								addLog("block", "拦截 game:Shutdown")
+								task.defer(notify, "anti kick", "已拦截 game:Shutdown", "success")
+								return nil
+							elseif method == "DisplaySystemMessage" then
+								local msg = ...
+								if type(msg) == "string" and msg ~= "" then
+									local low = string.lower(msg)
+									if hasAny(low, { "kick", "ban", "exploit", "anti", "removed", "suspend", "connection", "disconnect", "afk", "inactiv" }) then
+										recordNotice(msg, "system")
+									end
+								end
+							elseif state.blockTeleport and (method == "Teleport" or method == "TeleportAsync" or method == "TeleportToPlaceInstance" or method == "TeleportToPrivateServer" or method == "TeleportPartyAsync") then
+								local okTS, TS = pcall(function() return game:GetService("TeleportService") end)
+								if okTS and self == TS then
+									state.teleports = state.teleports + 1
+									state.blocked = state.blocked + 1
+									addLog("block", "拦截本地传送：" .. method)
+									task.defer(notify, "anti kick", "已拦截本地传送：" .. method, "success")
+									return nil
+								end
 							end
 						end
 						return old(self, ...)
 					end)
-					setreadonly(mt, true)
-					getgenv().WuNamecallHooked = true
+					mt.__namecall = wrapper
+					if was ~= nil and type(setreadonly) == "function" then pcall(setreadonly, mt, was) end
+					state.hookMt, state.hookOld, state.hookWrapper = mt, old, wrapper
+					state.hooked = true
+					state.mode = "namecall"
 				end)
+				if not ok then
+					state.hookError = tostring(err)
+					addLog("warn", "namecall 钩子安装失败：" .. tostring(err))
+					-- 降级：执行器支持 hookfunction 时只钩 LocalPlayer.Kick
+					if not state.kickHooked then
+						pcall(function()
+							if type(hookfunction) == "function" and type(me.Kick) == "function" then
+								local oldKick = me.Kick
+								hookfunction(me.Kick, newcclosure(function(self, ...)
+									if self == me and alive() then
+										state.kicks = state.kicks + 1
+										state.blocked = state.blocked + 1
+										local msg = ...
+										state.lastKick = { time = os.date("%H:%M:%S"), message = tostring(msg or "") }
+										addLog("block", "拦截本地 Kick：" .. tostring(msg or ""))
+										task.defer(notify, "anti kick", "已拦截本地 Kick 调用", "success")
+										return nil
+									end
+									return oldKick(self, ...)
+								end))
+								state.kickHooked = true
+								state.hooked = true
+								state.mode = "kickfunc"
+							end
+						end)
+					end
+				end
 			end
-		end,
-		disable = function() if getgenv().WuAntiCheat then getgenv().WuAntiCheat.Enabled = false end end,
-	})
+
+			reg({
+				id = "antikick",
+				name = "anti kick（通用防踢）",
+				category = "自动化",
+				desc = "通用防护：自动拦截本地 Kick / Shutdown / Destroy，监听断线与系统提示；可选防挂机、本地传送拦截。自动适配执行器能力。",
+				config = { antiAfk = false, blockTeleport = false },
+				settings = {
+					{ key = "antiAfk", type = "toggle", text = "自动防挂机（45 秒轻跳）", default = false },
+					{ key = "blockTeleport", type = "toggle", text = "拦截本地传送", default = false },
+				},
+				onConfig = function(f, k, v)
+					if k == "antiAfk" then state.antiAfk = v == true end
+					if k == "blockTeleport" then state.blockTeleport = v == true end
+				end,
+				enable = function(f)
+					state.enabled = true
+					state.antiAfk = f.Config.antiAfk == true
+					state.blockTeleport = f.Config.blockTeleport == true
+					installHook()
+					local gs = game:GetService("GuiService")
+					local conn = gs.ErrorMessageChanged:Connect(function() task.defer(scanError) end)
+					state.conn = conn
+					f.maid:Give(conn)
+					f.maid:Give(task.spawn(function()
+						scanError()
+						while alive() do
+							task.wait(1.5)
+							scanError()
+						end
+					end))
+					f.maid:Give(task.spawn(function()
+						while alive() do
+							task.wait(45)
+							if alive() and state.antiAfk then
+								local c = me.Character
+								local hum = c and c:FindFirstChildOfClass("Humanoid")
+								if hum and hum.Health > 0 then
+									pcall(function() hum.Jump = true end)
+									state.afkNudges = state.afkNudges + 1
+								end
+							end
+						end
+					end))
+					task.defer(function()
+						if state.hooked then
+							notify("anti kick", "已启用：本地 Kick/Shutdown/Destroy 防护 + 断线提示监听", "success")
+						else
+							notify("anti kick", "已启用监听（当前执行器不支持本地拦截）", "warn")
+						end
+					end)
+				end,
+				disable = function()
+					state.cleanup()
+				end,
+			})
+		end
+		__wuAntiKickModule()
+	end
 
 	reg({
 		id = "plr_target", name = "目标玩家", category = "实用工具", kind = "action", actionText = "刷新名单", quiet = true,
@@ -4958,7 +5146,7 @@ Main.langDict["en"] = {
   ["功能一览"] = "Features",
   ["使用提示"] = "Tips",
   ["更新说明"] = "Changelog",
-  ["2.7.4 更新"] = "2.7.4 Update",
+  ["2.7.5 更新"] = "2.7.5 Update",
   ["联系方式"] = "Contact",
   ["作者"] = "Author",
   ["Roblox 账号"] = "Roblox account",
@@ -5005,7 +5193,7 @@ Main.langDict["en"] = {
   ["@about"] = "Welcome to 巫 script — an all-in-one Roblox toolkit built on OasisUI. 9 themes, adjustable font, transparency, radius and animation speed; every module is off by default and can be enabled when needed.",
   ["@features"] = "70+ features across 11 categories: Basic, Movement, Visuals, Fun, Combat, Automation, Utilities, Server, Standalone, Game Scripts and Others. Modules with settings expand extra options.",
   ["@tips"] = "Tap the slim white bar on the left edge to open the UI, press \"-\" to collapse it back; RightShift also toggles. In Settings you can switch 9 themes and fonts (including the pixel font) and tune transparency, radius and animation speed; your layout is saved automatically in the WuScript folder.",
-  ["@update"] = "2.7.4: ESP now supports model highlight (native Highlight contour follows distance gradient); NPC ESP rewritten for universal detection (Humanoid / AnimationController / tags, adaptive root) with accurate model bounding-box alignment and infinite-HP display.",
+  ["@update"] = "2.7.5: Added the universal Anti-Kick module: blocks local Kick / Shutdown / Destroy calls, captures disconnect reasons and system notices, with optional AFK nudges and client teleport blocking; auto-adapts to executor capabilities.",
 }
 Main.langDict["th"] = {
   ["趣味功能"] = "สนุก",
@@ -5027,7 +5215,7 @@ Main.langDict["th"] = {
   ["功能一览"] = "ฟีเจอร์",
   ["使用提示"] = "คำแนะนำ",
   ["更新说明"] = "บันทึกการอัปเดต",
-  ["2.7.4 更新"] = "อัปเดต 2.7.4",
+  ["2.7.5 更新"] = "อัปเดต 2.7.5",
   ["联系方式"] = "ติดต่อ",
   ["作者"] = "ผู้พัฒนา",
   ["Roblox 账号"] = "บัญชี Roblox",
@@ -5074,7 +5262,7 @@ Main.langDict["th"] = {
   ["@about"] = "ยินดีต้อนรับสู่ 巫 script — เครื่องมือ Roblox แบบครบวงจรที่สร้างบน OasisUI มี 9 ธีม ปรับฟอนต์ ความโปร่งใส มุมโค้ง และความเร็วแอนิเมชันได้ ทุกโมดูลปิดไว้โดยค่าเริ่มต้น เปิดเมื่อต้องการ",
   ["@features"] = "ฟีเจอร์ 70+ รายการใน 11 หมวด โมดูลที่มีการตั้งค่าสามารถกางออกเพื่อปรับได้",
   ["@tips"] = "แตะแถบสีขาวด้านซ้ายเพื่อเปิด UI กด \"-\" เพื่อย่อกลับเป็นแถบ (RightShift ก็ใช้ได้) ในหน้าตั้งค่าสามารถสลับ 9 ธีมและฟอนต์ (รวมฟอนต์พิกเซล) ปรับความโปร่งใส มุมโค้ง และความเร็วแอนิเมชัน การตั้งค่าจะบันทึกอัตโนมัติในโฟลเดอร์ WuScript",
-  ["@update"] = "2.7.4: ESP เพิ่มไฮไลต์โมเดล (Highlight ตาม轮廓และไล่สีตามระยะ) ปรับ NPC ESP ให้ตรวจจับทั่วไปและจัดกล่องตาม bounding box จริง รองรับเลือด ∞ (แตะเพื่อเปิด UI กด \"-\" เพื่อย่อกลับ) แอนิเมชันเข้าหน้าต่างไวกว่าและมีชีวิตชีวา แก้ความเร็วแอนิเมชันธีมที่ช้าเกินไป",
+  ["@update"] = "2.7.5: ESP เพิ่มไฮไลต์โมเดล (Highlight ตาม轮廓และไล่สีตามระยะ) ปรับ NPC ESP ให้ตรวจจับทั่วไปและจัดกล่องตาม bounding box จริง รองรับเลือด ∞ (แตะเพื่อเปิด UI กด \"-\" เพื่อย่อกลับ) แอนิเมชันเข้าหน้าต่างไวกว่าและมีชีวิตชีวา แก้ความเร็วแอนิเมชันธีมที่ช้าเกินไป",
 }
 Main.langDict["vi"] = {
   ["趣味功能"] = "Giải trí",
@@ -5096,7 +5284,7 @@ Main.langDict["vi"] = {
   ["功能一览"] = "Tính năng",
   ["使用提示"] = "Hướng dẫn",
   ["更新说明"] = "Cập nhật",
-  ["2.7.4 更新"] = "Cập nhật 2.7.4",
+  ["2.7.5 更新"] = "Cập nhật 2.7.5",
   ["联系方式"] = "Liên hệ",
   ["作者"] = "Tác giả",
   ["Roblox 账号"] = "Tài khoản Roblox",
@@ -5143,7 +5331,7 @@ Main.langDict["vi"] = {
   ["@about"] = "Chào mừng đến 巫 script — bộ công cụ Roblox tất cả trong một dựa trên OasisUI. 9 chủ đề, tùy chỉnh phông chữ, độ trong suốt, bo góc và tốc độ hoạt ảnh; mọi mô-đun mặc định tắt, bật khi cần.",
   ["@features"] = "70+ tính năng trong 11 nhóm; mô-đun có cài đặt có thể mở ra để tinh chỉnh.",
   ["@tips"] = "Chạm thanh trắng mảnh bên trái để mở UI, nhấn \"-\" để thu về thanh (RightShift cũng được). Trong Cài đặt có thể đổi 9 chủ đề và phông chữ (gồm phông pixel), chỉnh độ trong suốt, bo góc và tốc độ hoạt ảnh; cấu hình tự lưu vào thư mục WuScript.",
-  ["@update"] = "2.7.4: ESP thêm highlight theo mô hình (Highlight bám viền, đổi màu theo khoảng cách); NPC ESP viết lại nhận diện tổng quát và căn theo bounding box thật, hiển thị HP ∞ (chạm để mở UI, nhấn \"-\" để thu lại); hiệu ứng vào giao diện nhanh và sinh động hơn; sửa tốc độ hoạt ảnh theme quá chậm.",
+  ["@update"] = "2.7.5: ESP thêm highlight theo mô hình (Highlight bám viền, đổi màu theo khoảng cách); NPC ESP viết lại nhận diện tổng quát và căn theo bounding box thật, hiển thị HP ∞ (chạm để mở UI, nhấn \"-\" để thu lại); hiệu ứng vào giao diện nhanh và sinh động hơn; sửa tốc độ hoạt ảnh theme quá chậm.",
 }
 Main.langDict["ja"] = {
   ["趣味功能"] = "お楽しみ",
@@ -5165,7 +5353,7 @@ Main.langDict["ja"] = {
   ["功能一览"] = "機能一覧",
   ["使用提示"] = "使い方",
   ["更新说明"] = "更新履歴",
-  ["2.7.4 更新"] = "2.7.4 更新",
+  ["2.7.5 更新"] = "2.7.5 更新",
   ["联系方式"] = "お問い合わせ",
   ["作者"] = "作者",
   ["Roblox 账号"] = "Roblox アカウント",
@@ -5212,7 +5400,7 @@ Main.langDict["ja"] = {
   ["@about"] = "巫 script へようこそ — OasisUI をベースにした Roblox のオールインワンツールです。9 種類のテーマ、フォント・透明度・角丸・アニメーション速度を調整可能。すべてのモジュールは初期状態でオフ、必要な時にオンにできます。",
   ["@features"] = "11 カテゴリ・70 以上の機能を搭載。設定のあるモジュールは展開して調整できます。",
   ["@tips"] = "左端の細い白いバーをタップで UI 展開、\"-\" でバーに収納（RightShift も切替可）。設定で 9 テーマとフォント（ピクセルフォント含む）を切替、透明度・角丸・アニメーション速度を調整できます。設定は WuScript フォルダに自動保存されます。",
-  ["@update"] = "2.7.4: ESP にモデルハイライト追加（Highlight がモデル輪郭に追従、距離でグラデーション）。NPC ESP を汎用検出に刷新し、実バウンディングボックスで整列、∞ HP 表示に対応（タップで UI 展開、\"-\" でバーに収納）。より軽快で弾むような登場アニメーションに改善。テーマのアニメーション速度が遅すぎる問題を修正。",
+  ["@update"] = "2.7.5: ESP にモデルハイライト追加（Highlight がモデル輪郭に追従、距離でグラデーション）。NPC ESP を汎用検出に刷新し、実バウンディングボックスで整列、∞ HP 表示に対応（タップで UI 展開、\"-\" でバーに収納）。より軽快で弾むような登場アニメーションに改善。テーマのアニメーション速度が遅すぎる問題を修正。",
 }
 Main.langDict["ko"] = {
   ["趣味功能"] = "재미",
@@ -5234,7 +5422,7 @@ Main.langDict["ko"] = {
   ["功能一览"] = "기능 목록",
   ["使用提示"] = "사용 팁",
   ["更新说明"] = "업데이트 내역",
-  ["2.7.4 更新"] = "2.7.4 업데이트",
+  ["2.7.5 更新"] = "2.7.5 업데이트",
   ["联系方式"] = "연락처",
   ["作者"] = "제작자",
   ["Roblox 账号"] = "Roblox 계정",
@@ -5281,7 +5469,7 @@ Main.langDict["ko"] = {
   ["@about"] = "巫 script에 오신 것을 환영합니다 — OasisUI 기반의 Roblox 올인원 도구입니다. 9가지 테마, 글꼴·투명도·모서리·애니메이션 속도 조절 가능; 모든 모듈은 기본적으로 꺼져 있으며 필요할 때 켜면 됩니다.",
   ["@features"] = "11개 카테고리 70개 이상 기능. 설정이 있는 모듈은 펼쳐서 조정할 수 있습니다.",
   ["@tips"] = "왼쪽 얇은 흰색 바를 탭해 UI를 열고 \"-\" 로 접으세요(RightShift도 가능). 설정에서 9가지 테마와 글꼴(픽셀 글꼴 포함)을 바꾸고 투명도·모서리·애니메이션 속도를 조절할 수 있으며, 설정은 WuScript 폴더에 자동 저장됩니다.",
-  ["@update"] = "2.7.4: ESP 모델 하이라이트 추가(Highlight가 모델 윤곽을 따라가며 거리 그라데이션). NPC ESP를 범용 감지로 재작성하고 실제 바운딩 박스로 정렬, 무한 HP ∞ 표시 지원(탭하면 UI 확장, \"-\" 로 바에 접기). 더 빠르고 생동감 있는 등장 애니메이션. 테마 애니메이션 속도가 너무 느리던 문제 수정.",
+  ["@update"] = "2.7.5: ESP 모델 하이라이트 추가(Highlight가 모델 윤곽을 따라가며 거리 그라데이션). NPC ESP를 범용 감지로 재작성하고 실제 바운딩 박스로 정렬, 무한 HP ∞ 표시 지원(탭하면 UI 확장, \"-\" 로 바에 접기). 더 빠르고 생동감 있는 등장 애니메이션. 테마 애니메이션 속도가 너무 느리던 문제 수정.",
 }
 Main.langDict["wy"] = {
   ["趣味功能"] = "戲樂",
@@ -5303,7 +5491,7 @@ Main.langDict["wy"] = {
   ["功能一览"] = "功能總覽",
   ["使用提示"] = "使用要訣",
   ["更新说明"] = "更新記",
-  ["2.7.4 更新"] = "2.7.4 更新",
+  ["2.7.5 更新"] = "2.7.5 更新",
   ["联系方式"] = "聯絡",
   ["作者"] = "作者",
   ["Roblox 账号"] = "Roblox 帳號",
@@ -5350,13 +5538,13 @@ Main.langDict["wy"] = {
   ["@about"] = "歡迎使用 巫 script，乃 Roblox 一體之器也。其面基於 OasisUI，備九套主題，字體、通透、圓角、動速皆可自調；諸功能模組皆默閉，需時而啟，安危可握。",
   ["@features"] = "腳本內置七十餘功能，分十一類；帶設置者展其可調之參。",
   ["@tips"] = "點左側白條展開界面，按「−」收歸白條（RightShift 亦可）。設置中可易九套主題與字體（含像素字），調通透、圓角、動速；配置自存於 WuScript 之冊。",
-  ["@update"] = "2.7.4 更新：展時窗口自左側長條平滑形變而開，收時緩緩縮歸長條；長條隨主題之色而稍透，去其灰邊。",
+  ["@update"] = "2.7.5 更新：展時窗口自左側長條平滑形變而開，收時緩緩縮歸長條；長條隨主題之色而稍透，去其灰邊。",
 }
 Main.langDict["zh"] = {
   ["@about"] = "欢迎使用 巫 script —— 一款面向 Roblox 的一体化辅助工具。界面基于 OasisUI 打造，支持 9 套主题以及字体、透明度、圆角、动画速度自由调节；所有功能模块默认关闭、按需开启，安全可控。",
   ["@features"] = "脚本内置 70+ 个功能，覆盖 11 大分类：基础功能、移动功能、视觉、趣味功能、战斗、自动化、实用工具、服务器、独立项目、游戏脚本与其他功能。带设置项的功能可展开调节参数。",
   ["@tips"] = "点击左侧白色长条展开界面，按窗口「-」键收回白条（RightShift 也可切换）。设置页可切换 9 套主题和字体（含像素字体），调整透明度、圆角与动画速度；配置自动保存到 WuScript 目录。",
-  ["@update"] = "2.7.4 更新：ESP 新增模型高亮（原生 Highlight 贴合模型轮廓）；NPC 透视重写为通用识别（Humanoid/AnimationController/标签、Root 自适应）并用真实包围盒对齐，支持无限血量 ∞。",
+  ["@update"] = "2.7.5 更新：新增「anti kick（通用防踢）」板块——自动拦截本地 Kick / Shutdown / Destroy，监听断线原因与系统提示，可选防挂机与本地传送拦截；自动适配执行器能力，一键启用核心防护。",
 }
 
 -- 设置页（OasisUI 自带文字）多语言：英文键 → 译文；en 直接用英文
@@ -10298,7 +10486,7 @@ Main.welcomeText = {
 	about = "欢迎使用 巫 script —— 一款面向 Roblox 的一体化辅助工具。界面基于 OasisUI 打造，支持 9 套主题以及字体、透明度、圆角、动画速度自由调节；所有功能模块默认关闭、按需开启，安全可控。\n本版由 wu 维护，持续修复问题并打磨细节。如果你在使用过程中遇到问题，或者有想要的新功能、新建议，欢迎随时通过下方的联系方式找到作者。",
 	features = "脚本内置 70+ 个功能，覆盖 11 大分类：基础功能、移动功能、视觉、趣味功能、战斗、自动化、实用工具、服务器、独立项目、游戏脚本与其他功能。带设置项的功能可展开调节参数。",
 	tips = "按 RightShift 可以随时显示或隐藏主窗口，也可以点击屏幕上的悬浮球打开界面。设置页里可以一键切换 9 套主题——蓝宝石、黑曜石、午夜蓝、深海、翡翠、琥珀、绯红、玫瑰、纸白，还能选择 Nunito 等字体，调整窗口透明度、圆角与动画速度。\n界面配置会自动保存到 WuScript 目录，下次启动自动恢复；「关于」页可以一键启动或停止全部功能、重置卡密与卸载脚本。首次使用需要输入卡密，验证通过后会自动记住，无需重复输入。",
-	update = "2.7.4 更新：ESP 新增模型高亮（原生 Highlight 贴合模型轮廓）；NPC 透视重写为通用识别（Humanoid/AnimationController/标签、Root 自适应）并用真实包围盒对齐，支持无限血量 ∞。",
+	update = "2.7.5 更新：新增「anti kick（通用防踢）」板块——自动拦截本地 Kick / Shutdown / Destroy，监听断线原因与系统提示，可选防挂机与本地传送拦截；自动适配执行器能力，默认一键启用核心防护。",
 }
 
 function Main.buildWelcome(window)
@@ -10326,7 +10514,7 @@ function Main.buildWelcome(window)
 	-- 下方：更新说明
 	local upd = tab:Section({ Title = Main.tr("更新说明"), Icon = "scroll-text" })
 	Main.langReg("更新说明", function(t) upd:SetTitle(t) end)
-	para(upd, "2.7.4 更新", "@update")
+	para(upd, "2.7.5 更新", "@update")
 
 	-- 下方：联系方式（作者 / QQ / Roblox 账号 + 复制按钮）
 	local contact = tab:Section({ Title = Main.tr("联系方式"), Icon = "message-circle" })
