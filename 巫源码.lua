@@ -3987,26 +3987,83 @@ do
 			espDbg.active = act; espDbg.scenes = scn; espDbg.boxes = boxn
 		end)
 		task.spawn(function()
-			while espAlive() do
+			-- NPC 扫描分帧执行；只把范围内最近的 NPC_LIMIT 个交给渲染
+			local NPC_LIMIT = 30
+			local found, shown, skip, nextScan = {}, {}, {}, 0
+			local function wanted()
 				local cfg = espCfg()
-				if cfg.Enabled and cfg.ShowNPCs then
-					local list = {}
-					pcall(function()
-						for _, d in ipairs(workspace:GetDescendants()) do
-							if d:IsA("Model") then
-								local rec = espNpcInfo(d)
-								if rec then
-									list[#list + 1] = rec
-									if #list >= 120 then break end
-								end
+				return espAlive() and cfg.Enabled and cfg.ShowNPCs
+			end
+			local function scan()
+				local list, keep = {}, {}
+				local all = workspace:GetDescendants()
+				local t0 = os.clock()
+				for _, d in ipairs(all) do
+					if os.clock() - t0 > 0.002 then
+						task.wait()
+						if not wanted() then return nil end
+						t0 = os.clock()
+					end
+					if d:IsA("Model") then
+						local till = skip[d]
+						if till and till > os.clock() then
+							keep[d] = till
+						else
+							local ok, rec = pcall(espNpcInfo, d)
+							if ok and rec then
+								list[#list + 1] = rec
+								if #list >= 120 then break end
+							else
+								keep[d] = os.clock() + 6 -- 非 NPC 的模型 6 秒内不重复分析
 							end
 						end
-					end)
-					espNpcCache = list
-				elseif #espNpcCache > 0 then
-					espNpcCache = {}
+					end
 				end
-				task.wait(cfg.Enabled and cfg.ShowNPCs and 1.5 or 2)
+				skip = keep
+				return list
+			end
+			local function nearest()
+				local cam = workspace.CurrentCamera
+				if not cam then return found end
+				local pos, maxD = cam.CFrame.Position, tonumber(espCfg().MaxDistance) or 2500
+				local arr = {}
+				for _, rec in ipairs(found) do
+					if rec.char.Parent then
+						local root = rec.root
+						if not (root and root.Parent) then
+							root = espFindRootPart(rec.char)
+							rec.root = root
+						end
+						local dist = root and (root.Position - pos).Magnitude
+						if dist and dist <= maxD then
+							-- 已显示的目标略微优先，避免在名额边缘反复闪烁
+							arr[#arr + 1] = { rec = rec, key = shown[rec.char] and dist * 0.85 or dist }
+						end
+					end
+				end
+				table.sort(arr, function(x, y) return x.key < y.key end)
+				local out, now = {}, {}
+				for i = 1, math.min(#arr, NPC_LIMIT) do
+					out[i] = arr[i].rec
+					now[out[i].char] = true
+				end
+				shown = now
+				return out
+			end
+			while espAlive() do
+				if wanted() then
+					if os.clock() >= nextScan then
+						local ok, list = pcall(scan)
+						if ok and list then found = list end
+						nextScan = os.clock() + 3
+					end
+					if wanted() then pcall(function() espNpcCache = nearest() end) end
+					task.wait(0.5)
+				else
+					found, shown, skip, nextScan = {}, {}, {}, 0
+					if #espNpcCache > 0 then espNpcCache = {} end
+					task.wait(1)
+				end
 			end
 		end)
 		if getgenv then
@@ -5214,6 +5271,25 @@ do
 				return nil
 			end
 
+			-- 名称判定是纯函数，地图里同名部件极多，缓存结果避免每轮重复分词
+			do
+				local function memo(fn)
+					local cache, n = {}, 0
+					return function(s)
+						s = tostring(s or "")
+						local v = cache[s]
+						if v == nil then
+							if n >= 4000 then cache, n = {}, 0 end
+							v = fn(s) or false
+							cache[s] = v
+							n += 1
+						end
+						return v or nil
+					end
+				end
+				tokens, isSearchThing, conceptOfText = memo(tokens), memo(isSearchThing), memo(conceptOfText)
+			end
+
 			local LANG_TEXT = {
 				en = { clue = "Clue", target = "Target", item = "Item", prompt = "Pickup", search = "寻找点" },
 				zh = { clue = "目标线索", target = "任务目标", item = "物品", prompt = "可拾取", search = "寻找点" },
@@ -5863,7 +5939,7 @@ do
 						end
 						checkNameCandidate(d)
 					end
-					if i % 96 == 0 and os.clock() - lastYield > 0.004 then
+					if i % 24 == 0 and os.clock() - lastYield > 0.002 then
 						task.wait()
 						if not state.enabled or state.gen ~= gen then return nil end
 						lastYield = os.clock()
@@ -5925,8 +6001,9 @@ do
 			local function evis(o, v)
 				if o and o.Visible ~= v then pcall(function() o.Visible = v end) end
 			end
+			local function setp(o, k, v) o[k] = v end
 			local function esv(o, k, v)
-				if o then pcall(function() o[k] = v end) end
+				if o then pcall(setp, o, k, v) end -- 不在每帧创建闭包
 			end
 			local function mkFrame(parent, bg)
 				local f = Instance.new("Frame")
@@ -6106,7 +6183,6 @@ do
 						onScreen = false
 					end
 					if onScreen then
-						sc.hideAll()
 						sc.root = root
 						local a = math.clamp(0.25 + fade * 0.75, 0, 1) * op
 						-- native highlight
@@ -6121,6 +6197,8 @@ do
 									sc.hl.OutlineTransparency = math.clamp(1 - fade * 0.95, 0, 1)
 									sc.hl.Enabled = true
 								end)
+							elseif sc.hl.Enabled then
+								esv(sc.hl, "Enabled", false)
 							end
 						end
 						evis(sc.fill, true)
@@ -6183,8 +6261,10 @@ do
 					end
 				end
 				-- offscreen arrow
-				sc.hideAll()
-				if allowArrow == false then return end
+				if allowArrow == false then sc.hideAll() return end
+				evis(sc.box, false); evis(sc.shadow, false); evis(sc.fill, false); evis(sc.name, false)
+				for i = 1, 8 do evis(sc.corners[i], false) end
+				if sc.hl and sc.hl.Enabled then esv(sc.hl, "Enabled", false) end
 				sc.root = root
 				local hv = cam:WorldToViewportPoint(center)
 				local dir = Vector2.new(hv.X - vp.X / 2, hv.Y - vp.Y / 2)
@@ -6201,8 +6281,8 @@ do
 				esv(sc.arrow, "TextColor3", col)
 				esv(sc.arrow, "TextTransparency", 1 - math.clamp(0.45 + fade * 0.5, 0, 1))
 				esv(sc.arrow, "TextStrokeTransparency", 0.35)
+				evis(sc.dist, cfg.ShowDistance ~= false)
 				if cfg.ShowDistance ~= false then
-					evis(sc.dist, true)
 					esv(sc.dist, "Position", u2(px, py + 18))
 					esv(sc.dist, "Size", u2(140, 16))
 					esv(sc.dist, "TextSize", 11)
@@ -6219,7 +6299,11 @@ do
 				local vp = cam.ViewportSize
 				local camPos = cam.CFrame.Position
 				local cfg = state.config
-				local list = getActiveList(camPos)
+				local now = os.clock()
+				if state.listSrc ~= state.candidates or now - (state.listAt or 0) > 0.25 then
+					state.list, state.listSrc, state.listAt = getActiveList(camPos), state.candidates, now
+				end
+				local list = state.list
 				-- 高分优先，搜索容器按距离就近；限制最多 24 个
 				local shown = 0
 				local nearestSearchShown = false
@@ -6257,6 +6341,7 @@ do
 				s.candidates = {}
 				s.candidateCount = 0
 				s.shown = 0
+				s.list, s.listSrc = nil, nil
 			end
 			state.cleanup = cleanup
 
@@ -6289,7 +6374,7 @@ do
 							break
 						end
 						state.lastScanMs = math.floor((os.clock() - t0) * 1000 + 0.5)
-						task.wait(2.0)
+						task.wait(3)
 					end
 				end)
 			end
