@@ -1,8 +1,16 @@
---[[ 巫 script · OasisUI 版（优化版 2.7.5）
+--[[ 巫 script · OasisUI 版（优化版 2.8.3）
   界面：OasisUI（https://github.com/Mold53/OasisUI）
   分区：1 环境/Config  2 工具  3 白名单  4 适配层(通知/确认/HUD/Perf)  5 功能注册表
         6 功能模块（全部默认关闭）  7 游戏脚本  8 OasisUI 界面与启动
   新增功能：在「6 功能模块」里写 reg({ id=, name=, desc=, category=, enable=, disable= })，界面会自动生成对应控件。
+  2.8.3：欢迎页「更新说明」新增「查看详细日志」按钮，可滚动查看历代版本更新日志；更早版本标注为测试版无更新日志。
+  2.8.2：物品透视的可搜索容器标签由 Search 改为「寻找点」。
+  2.8.1：NPC 透视新增「AI 根模型」识别：支持无 Humanoid 的顶置 Model + 状态/动画属性（State/Anim/Busy/Travel/Maw 等）+ 单 Root 部件 + 蒙皮骨骼视觉模型（如 S.S. WILLIE 的 Mickey），按 Root 包围盒正常出框显示，不误标船体与家具。
+  2.8.0：NPC 透视支持「自定义骨架怪物」：无 Humanoid / AnimationController 的模型（如 Teke Teke 等分段模型怪物）按头/躯干/四肢解剖命名 + 独立放置 + 紧凑尺寸识别，兼容 Head/Torso 子模型作为根与包围盒投影，不误标地图建筑与家具。
+  2.7.9：目标物品透视新增「可搜索容器」通用透视（search tab 标记 / Search·Rummage 提示 / 标签属性，自动贴合 Press·Cabinet 等柜子与篮子）与符纸 / Charm 多语言识别（柜内翻出或红框掉落即显示，自动排除货车装饰）；精简「视觉」页：启用透视只保留距离 / 玩家 / NPC / 队友检测 / 模型高亮，目标物品透视只保留距离 / 严格模式 / 可搜索容器，其余细节固定默认，移除重复的显示装备与骨骼透视开关。
+  2.7.8：目标物品透视多地图适配：过滤门框/门卡读卡器/证据板/书架/家具装饰与场景词条；修复隐藏副本、挂件小部件与战利品抽屉误标，默认严格模式只保留真正可拾取目标。
+  2.7.7：目标物品透视增强：读取任务栏物品词条与进度，自动识别游戏语言并本地化标签/名称（多语言概念词库 + 动态任务词匹配），修复抽屉/容器内物品识别，排除合成台、已收集部件与结构装饰误标。
+  2.7.6：新增「目标物品透视」：通用目标物品 ESP（任务文本辅助 / 高亮线索 / 拾取提示 / 标签属性 / 严格词边界，默认严格不乱标）。
   2.7.5：新增「anti kick（通用防踢）」：自动拦截本地 Kick / Shutdown / Destroy，监听断线原因与系统提示；可选防挂机、本地传送拦截；自动适配执行器能力。
   2.7.4：ESP 新增模型高亮（Highlight 贴合模型轮廓，跟随距离渐变与开关）；NPC 透视重写为通用识别（Humanoid / AnimationController / 标签，Root 自适应）并用模型真实包围盒对齐；支持无限血量显示 ∞。
   2.7.0：新增趣味功能分类与一批辅助功能；修复状态小球、启动弹窗、画面模糊等问题。
@@ -25,7 +33,7 @@ env.__WU_UI = nil
 -- ===================== 1. Config =====================
 local RGB = Color3.fromRGB
 local Config = {
-	Name = "巫 script", Version = "2.7.5", UIVersion = "OasisUI", Author = "wu",
+	Name = "巫 script", Version = "2.8.3", UIVersion = "OasisUI", Author = "wu",
 	QQ = "3600136747", Contact = "3600136747", Roblox = "GOTUXT",
 	Key = "by wu",
 	Whitelist = { Enabled = true, UserIds = {}, Names = { "AK91_JB", "9191ccd", "GOTUXT", "magegg207", "jojoak98kj" } },
@@ -35,7 +43,7 @@ local Config = {
 	IntroAnim = {
 		Enabled = true,
 		Title = "巫 script",
-		Subtitle = "by wu · v2.7.5",
+		Subtitle = "by wu · v2.8.3",
 		SoundId = "rbxassetid://1845405968",
 		SoundStart = 0,
 		SoundDuration = 6.0,
@@ -3381,10 +3389,39 @@ do
 		local espScenes = {}
 		local espNpcCache = {}
 		local espNpcRootNames = { "HumanoidRootPart", "RootPart", "Root", "Torso", "UpperTorso", "LowerTorso", "Head" }
+		local espAnatomyHead = { head=true, skull=true, face=true, jaw=true, hair=true, brow=true, cranium=true }
+		local espAnatomyTorso = { torso=true, body=true, chest=true, waist=true, hip=true, hips=true, pelvis=true, ribcage=true, spine=true, belly=true, stomach=true }
+		local espAnatomyLimb = { arm=true, arms=true, hand=true, hands=true, forearm=true, forearms=true, sleeve=true, sleeves=true,
+			leg=true, legs=true, foot=true, feet=true, thigh=true, thighs=true, calf=true, calves=true, shoulder=true, shoulders=true,
+			elbow=true, elbows=true, knee=true, knees=true, wrist=true, wrists=true, finger=true, fingers=true }
+		local espNpcNameHints = { "monster", "enemy", "npc", "boss", "mob", "creature", "ghost", "demon", "zombie",
+			"stalker", "crawler", "teke", "silbon", "silbón", "hachishakusa", "whistler", "banshee", "revenant", "mimic", "predator" }
+		local function espNpcTokens(name)
+			local s = tostring(name or "")
+			s = s:gsub("(%l)(%u)", "%1 %2"):gsub("(%a)(%d)", "%1 %2"):gsub("(%d)(%a)", "%1 %2")
+			local out = {}
+			for w in string.gmatch(s, "[A-Za-z0-9]+") do out[#out + 1] = string.lower(w) end
+			return out
+		end
+		local function espNpcSingular(tok)
+			if #tok > 4 and tok:sub(-1) == "s" then return tok:sub(1, -2) end
+			if #tok > 4 and tok:sub(-2) == "es" then return tok:sub(1, -3) end
+			return tok
+		end
+		local function espModelPart(p)
+			if not p then return nil end
+			if p:IsA("BasePart") then return p end
+			if p:IsA("Model") then
+				local pp = p.PrimaryPart
+				if pp and pp:IsA("BasePart") then return pp end
+				return p:FindFirstChildWhichIsA("BasePart", true)
+			end
+			return nil
+		end
 		local function espFindRootPart(model)
 			for _, nm in ipairs(espNpcRootNames) do
-				local p = model:FindFirstChild(nm)
-				if p and p:IsA("BasePart") then return p end
+				local part = espModelPart(model:FindFirstChild(nm))
+				if part then return part end
 			end
 			local pp = model.PrimaryPart
 			if pp and pp:IsA("BasePart") then return pp end
@@ -3392,6 +3429,124 @@ do
 				if d:IsA("BasePart") then return d end
 			end
 			return nil
+		end
+		local function espLooksCustomRig(d)
+			-- 无 Humanoid / AnimationController 的自定义骨架怪物：按头/躯干/四肢命名 + 独立放置 + 紧凑尺寸识别
+			local anc = d.Parent
+			local inNpcFolder = false
+			local guard = 0
+			while anc and anc ~= workspace and anc ~= game and guard < 10 do
+				if anc:IsA("Model") then return false end
+				local ln = string.lower(tostring(anc.Name or ""))
+				if ln:find("npc", 1, true) or ln:find("enem", 1, true) or ln:find("monster", 1, true) or ln:find("mob", 1, true)
+					or ln:find("boss", 1, true) or ln:find("creature", 1, true) or ln:find("hostile", 1, true) then
+					inNpcFolder = true
+				end
+				anc = anc.Parent
+				guard += 1
+			end
+			local groups = { false, false, false }
+			local hits = 0
+			for _, c in ipairs(d:GetChildren()) do
+				if c:IsA("BasePart") or c:IsA("Model") then
+					for _, t in ipairs(espNpcTokens(c.Name)) do
+						local st = espNpcSingular(t)
+						if espAnatomyHead[t] or espAnatomyHead[st] then groups[1] = true hits += 1
+						elseif espAnatomyTorso[t] or espAnatomyTorso[st] then groups[2] = true hits += 1
+						elseif espAnatomyLimb[t] or espAnatomyLimb[st] then groups[3] = true hits += 1 end
+					end
+				end
+			end
+			local groupCount = 0
+			for _, v in ipairs(groups) do if v then groupCount += 1 end end
+			local anatomyOk = groupCount >= 2 and hits >= 3
+			local nameOk = false
+			local dn = string.lower(tostring(d.Name or ""))
+			for _, w in ipairs(espNpcNameHints) do
+				if dn:find(w, 1, true) then nameOk = true break end
+			end
+			if not anatomyOk and not nameOk then return false end
+			if not anatomyOk and not inNpcFolder and d.Parent ~= workspace then return false end
+			local okb, _, sz = pcall(function() return d:GetBoundingBox() end)
+			if not okb or not sz then return false end
+			local maxDim = math.max(sz.X, sz.Y, sz.Z)
+			if maxDim < 1.2 or maxDim > 45 then return false end
+			local parts = 0
+			for _, x in ipairs(d:GetDescendants()) do
+				if x:IsA("BasePart") then
+					parts += 1
+					if parts >= 40 then break end
+				end
+			end
+			if anatomyOk and parts >= 4 then return true end
+			if nameOk and parts >= 12 then return true end
+			return false
+		end
+		local espAiStateKeys = { state=true, stateid=true, aistate=true, anim=true, animation=true, ai=true, behavior=true, behaviour=true,
+			patrol=true, chase=true, attack=true, aggro=true, alert=true, target=true, mood=true, phase=true, stun=true, stunned=true,
+			maw=true, mouthopen=true, peek=true, peekcframe=true, travel=true, busy=true, roar=true, hostile=true, threat=true,
+			mode=true, action=true, moving=true, speed=true, pace=true }
+		local function espVisualSibling(model)
+			local parent = model.Parent
+			if not parent then return nil end
+			local nm = string.lower(tostring(model.Name or ""))
+			if nm == "" then return nil end
+			local exact = {}
+			exact[nm .. "visual"] = true
+			exact[nm .. "_visual"] = true
+			exact[nm .. "model"] = true
+			exact[nm .. "rig"] = true
+			local fallback = nil
+			for _, c in ipairs(parent:GetChildren()) do
+				if c ~= model and (c:IsA("Model") or c:IsA("Folder")) then
+					local ln = string.lower(tostring(c.Name or ""))
+					if exact[ln] then return c end
+					if ln:sub(1, #nm) == nm and (ln:find("visual", 1, true) or ln:find("mesh", 1, true) or ln:find("rig", 1, true)) then
+						fallback = c
+					end
+				end
+			end
+			return fallback
+		end
+		local function espLooksAiRig(d)
+			-- 无 Humanoid 的 AI 根模型：顶置 Model + 状态/动画属性 + 少量部件（Root 等），常见于蒙皮骨骼怪物
+			local par = d.Parent
+			local allowedParent = par == workspace
+			if not allowedParent and par and par:IsA("Folder") then
+				local ln = string.lower(tostring(par.Name or ""))
+				if ln:find("npc", 1, true) or ln:find("enem", 1, true) or ln:find("monster", 1, true) or ln:find("mob", 1, true)
+					or ln:find("boss", 1, true) or ln:find("creature", 1, true) or ln:find("ai", 1, true) then
+					allowedParent = true
+				end
+			end
+			if not allowedParent then return false, nil end
+			local hits = 0
+			for k in pairs(d:GetAttributes()) do
+				local lk = string.lower(tostring(k))
+				if espAiStateKeys[lk] or lk:find("state", 1, true) or lk:find("anim", 1, true) then hits += 1 end
+			end
+			if hits < 2 then return false, nil end
+			local parts = 0
+			for _, x in ipairs(d:GetDescendants()) do
+				if x:IsA("BasePart") then
+					parts += 1
+					if parts > 8 then return false, nil end
+				elseif x:IsA("Humanoid") or x:IsA("AnimationController") then
+					return false, nil
+				end
+			end
+			if parts == 0 then return false, nil end
+			local root = espFindRootPart(d)
+			if not root then return false, nil end
+			local okb, _, sz = pcall(function() return d:GetBoundingBox() end)
+			if not okb or not sz then return false, nil end
+			if math.max(sz.X, sz.Y, sz.Z) > 60 then return false, nil end
+			local visual = espVisualSibling(d)
+			local rn = string.lower(tostring(root.Name or ""))
+			local rootLike = (rn == "root" or rn == "rootpart" or rn == "hitbox" or rn == "body" or rn == "core"
+				or rn == "origin" or rn == "center" or rn == "humanoidrootpart" or rn == "head" or rn == "torso")
+			if not visual and not rootLike then return false, nil end
+			return true, visual
 		end
 		local function espIsPlayerModel(model)
 			local cur = model
@@ -3424,7 +3579,18 @@ do
 				local CS = game:GetService("CollectionService")
 				tagged = CS:HasTag(d, "NPC") or CS:HasTag(d, "Enemy") or CS:HasTag(d, "Monster") or CS:HasTag(d, "Mob") or CS:HasTag(d, "Boss")
 			end)
-			if not hum and not ac and not tagged then return nil end
+			local custom, aiRoot, aiVisual = false, false, nil
+			if not hum and not ac and not tagged then
+				if espLooksCustomRig(d) then
+					custom = true
+				else
+					local okAi, vis = espLooksAiRig(d)
+					if not okAi then return nil end
+					custom = true
+					aiRoot = true
+					aiVisual = vis
+				end
+			end
 			local root = espFindRootPart(d)
 			if not root then return nil end
 			if hum then
@@ -3444,7 +3610,7 @@ do
 				if cnt < 2 and not tagged then return nil end
 			end
 			local nm = d:GetAttribute("DisplayName") or d:GetAttribute("Name") or d.Name
-			return { char = d, hum = hum, ac = ac, root = root, name = tostring(nm), isNpc = true }
+			return { char = d, hum = hum, ac = ac, custom = custom, aiRoot = aiRoot, aiVisual = aiVisual, root = root, name = tostring(nm), isNpc = true }
 		end
 		local function espUpdateScene(sc, info, cam, vp, camPos, cfg)
 			local root, hum = info.root, info.hum
@@ -3488,7 +3654,7 @@ do
 				end
 			end
 			local lineCol = (cfg.Gradient ~= false) and col or (cfg.LineColor or col)
-			local head = info.char:FindFirstChild("Head")
+			local head = espModelPart(info.char:FindFirstChild("Head"))
 			local hipH = (hum and tonumber(hum.HipHeight)) or 2
 			local topPos = head and (head.Position + Vector3.new(0, 0.62, 0)) or (rootPos + Vector3.new(0, 2.3, 0))
 			local botPos = rootPos - Vector3.new(0, math.max(2.6, hipH + 0.9), 0)
@@ -3788,7 +3954,7 @@ do
 						local root = rec.root
 						if not root or not root.Parent then root = espFindRootPart(char) end
 						rec.hum, rec.ac, rec.root = hum, ac, root
-						if root and (hum or ac) and (cfg.DeadCheck == false or not hum or not IsDead(char)) then
+						if root and (hum or ac or rec.custom) and (cfg.DeadCheck == false or not hum or not IsDead(char)) then
 							local nm = char:GetAttribute("DisplayName") or rec.name or char.Name
 							active[char] = { char = char, hum = hum, root = root, name = tostring(nm), plr = nil, isNpc = true }
 						end
@@ -4419,61 +4585,20 @@ do
 		end,
 		disable = function() esp("Enabled", false) end,
 		config = {
-			MaxDistance = 2500, ShowPlayers = true, ShowNPCs = false, TeamCheck = true, UseTeamColor = true,
-			ShowBox = true, ShowHighlight = true, ShowCorners = true, ShowLine = true, ShowStick = true, ShowArrow = true, Gradient = true,
-			ShowName = true, ShowDistance = true, ShowHPBar = true, ShowHPText = true,
-			ShowEquippedItem = true, ShowInventory = false,
-			BoxThickness = 1, Opacity = 85,
-			NameTextSize = 14, DistanceTextSize = 12, ItemTextSize = 11, InventoryTextSize = 10,
+			MaxDistance = 2500, ShowPlayers = true, ShowNPCs = false, TeamCheck = true, ShowHighlight = true,
 		},
 		settings = {
 			{ key = "MaxDistance", type = "slider", text = "最大显示距离", min = 100, max = 5000, default = 2500 },
 			{ key = "ShowPlayers", type = "toggle", text = "显示玩家", default = true },
 			{ key = "ShowNPCs", type = "toggle", text = "显示 NPC", default = false },
 			{ key = "TeamCheck", type = "toggle", text = "队友检测", default = true },
-			{ key = "UseTeamColor", type = "toggle", text = "使用队伍颜色", default = true },
-			{ key = "ShowBox", type = "toggle", text = "方框", default = true },
 			{ key = "ShowHighlight", type = "toggle", text = "模型高亮", default = true },
-			{ key = "ShowCorners", type = "toggle", text = "四角边角", default = true },
-			{ key = "ShowLine", type = "toggle", text = "轨迹线", default = true },
-			{ key = "ShowStick", type = "toggle", text = "中轴竖线", default = true },
-			{ key = "ShowArrow", type = "toggle", text = "屏外箭头", default = true },
-			{ key = "Gradient", type = "toggle", text = "距离渐变", default = true },
-			{ key = "ShowName", type = "toggle", text = "名称", default = true },
-			{ key = "ShowDistance", type = "toggle", text = "距离", default = true },
-			{ key = "ShowHPBar", type = "toggle", text = "血条", default = true },
-			{ key = "ShowHPText", type = "toggle", text = "血量文字", default = true },
-			{ key = "ShowEquippedItem", type = "toggle", text = "显示装备", default = true },
-			{ key = "ShowInventory", type = "toggle", text = "显示背包", default = false },
-			{ key = "BoxThickness", type = "slider", text = "方框粗细", min = 1, max = 3, step = 1, default = 1 },
-			{ key = "Opacity", type = "slider", text = "不透明度", min = 30, max = 100, step = 1, default = 85 },
-			{ key = "NameTextSize", type = "slider", text = "名称字号", min = 10, max = 26, step = 1, default = 14 },
-			{ key = "DistanceTextSize", type = "slider", text = "距离字号", min = 10, max = 24, step = 1, default = 12 },
-			{ key = "ItemTextSize", type = "slider", text = "装备字号", min = 10, max = 22, step = 1, default = 11 },
 		},
 		onConfig = function(f, k, v)
 			esp(k, v)
 			if Main and Main.espPreviewRefresh then pcall(Main.espPreviewRefresh) end
 		end,
 	})
-	reg({ id = "esp_equip", name = "显示装备", category = "视觉",
-		enable = function()
-			local m = Features.byId["esp_main"]; if m then m.Config.ShowEquippedItem = true end
-			esp("ShowEquippedItem", true)
-		end,
-		disable = function()
-			local m = Features.byId["esp_main"]; if m then m.Config.ShowEquippedItem = false end
-			esp("ShowEquippedItem", false)
-		end })
-	reg({ id = "esp_stick", name = "骨骼透视", category = "视觉",
-		enable = function()
-			local m = Features.byId["esp_main"]; if m then m.Config.ShowStick = true end
-			esp("ShowStick", true)
-		end,
-		disable = function()
-			local m = Features.byId["esp_main"]; if m then m.Config.ShowStick = false end
-			esp("ShowStick", false)
-		end })
 
 	-- ---------- anti kick（通用防踢）：自动适配 + 简版一键防御 ----------
 	do
@@ -4723,6 +4848,1477 @@ do
 		__wuAntiKickModule()
 	end
 
+
+	-- ===== 目标物品透视（通用目标物品 ESP）=====
+	do
+		--[[ 通用目标物品 ESP 模块（测试版 / 可嵌入巫源码）
+		识别信号：原生高亮线索 / 拾取 ProximityPrompt / 物品标签与属性 / Tool / 物品目录 / 严格词边界名称 + 任务文本辅助
+		默认严格模式，只显示高置信候选，避免乱标。
+		]]
+		local function __wuItemEspModule()
+			local Players = game:GetService("Players")
+			local RunService = game:GetService("RunService")
+			local CollectionService = game:GetService("CollectionService")
+			local LocalizationService = game:GetService("LocalizationService")
+			local LocalPlayer = Players.LocalPlayer
+
+			local old = getgenv and getgenv().__WU_ITEMESP
+			if type(old) == "table" and type(old.cleanup) == "function" then pcall(old.cleanup) end
+
+			local state = {
+				enabled = false, gen = 0, cleanup = nil,
+				config = {
+					MaxDistance = 1000, Strict = true, ShowHints = true, ShowPrompts = true,
+					ShowHighlight = true, ShowNames = true, ShowDistance = true, ShowSearch = true,
+				},
+				candidates = {}, candidateCount = 0, lastScanMs = 0, lastError = nil,
+				taskKeywords = {}, taskGuiSamples = {}, scanned = 0,
+				taskPhrases = {}, taskConceptDisplay = {}, taskProgress = nil,
+				lang = "en", langText = nil,
+			}
+			if getgenv then getgenv().__WU_ITEMESP = state end
+
+			local function lower(s) return string.lower(tostring(s or "")) end
+			local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+			local function clip(s, n) s = tostring(s or "") if #s > n then return s:sub(1, n) .. "…" end return s end
+			local function tokens(name)
+				local s = tostring(name or "")
+				s = s:gsub("(%l)(%u)", "%1 %2")
+				s = s:gsub("(%a)(%d)", "%1 %2")
+				s = s:gsub("(%d)(%a)", "%1 %2")
+				local out, seen = {}, {}
+				for w in string.gmatch(s, "[A-Za-z0-9]+") do
+					local lw = string.lower(w)
+					if not seen[lw] then seen[lw] = true out[#out+1] = lw end
+				end
+				return out
+			end
+			local function singular(tok)
+				if #tok > 4 and tok:sub(-1) == "s" then return tok:sub(1, -2) end
+				if #tok > 4 and tok:sub(-2) == "es" then return tok:sub(1, -3) end
+				return tok
+			end
+
+			local STRONG = {
+				key=true, keycard=true, crowbar=true, flashlight=true, battery=true, fuse=true, candle=true,
+				barrel=true, slide=true, trigger=true, bullets=true, ammo=true, magazine=true, scope=true, suppressor=true,
+				artifact=true, relic=true, crystal=true, gem=true, gemstone=true, orb=true, amulet=true, talisman=true,
+				charm=true, ofuda=true, omamori=true,
+				evidence=true, clue=true, medkit=true, syringe=true, bandage=true, defibrillator=true, lantern=true,
+				valve=true, wrench=true, screwdriver=true, pliers=true, cog=true, cogwheel=true, tape=true, cassette=true,
+				vhs=true, recorder=true, radio=true, transmitter=true, walkietalkie=true, gunpart=true,
+			}
+			local NORMAL = {
+				note=true, page=true, letter=true, diary=true, journal=true, photo=true, picture=true, card=true,
+				bottle=true, gas=true, fuel=true, oil=true, match=true, lighter=true, coin=true, token=true,
+				gear=true, piece=true, doll=true, statue=true, idol=true, package=true, parcel=true, bag=true,
+				backpack=true, weapon=true, knife=true, pistol=true, gun=true,
+			}
+			local GENERIC_NAMES = { part=true, parts=true, model=true, meshpart=true, wedge=true, cornerwedge=true,
+				union=true, block=true, default=true, unnamed=true, prop=true, object=true, thing=true, item=true, items=true,
+				handle=true, screw=true, screws=true, panel=true, panels=true, frame=true, hinge=true, door=true, doors=true,
+				wall=true, walls=true, floor=true, roof=true, stair=true, stairs=true, window=true, glass=true, button=true,
+				buttons=true, switch=true, light=true, lights=true, lamp=true, sign=true, label=true, decoration=true,
+				debris=true, rubble=true, triggerzone=true, zone=true, region=true, marker=true, spawner=true, spawn=true,
+				wire=true, cable=true, pipe=true, vent=true, grate=true, fence=true, railing=true, edge=true, trim=true,
+				collider=true, hitbox=true, blocker=true, invisible=true }
+			local STRUCTURAL_CONTEXT = { handle=true, screw=true, screws=true, panel=true, panels=true, frame=true,
+				hinge=true, door=true, doors=true, wall=true, walls=true, floor=true, roof=true, stair=true, stairs=true,
+				building=true, map=true, room=true, rooms=true, corridor=true, hallway=true, hallways=true, bench=true,
+				craftingbench=true, workbench=true, desk=true, drawer=true, drawers=true, dresser=true, wardrobe=true,
+				closet=true, cabinet=true, shelf=true, shelves=true, counter=true, table=true, chair=true, bed=true,
+				sofa=true, couch=true, elevator=true, stairwell=true, ceiling=true, light=true, lamp=true, sign=true,
+				display=true, preview=true, icon=true, dummy=true, monster=true, npc=true, player=true, character=true,
+				peg=true, pegs=true, pin=true, pins=true, holder=true, holders=true, bracket=true, brackets=true,
+				mount=true, mounts=true, stand=true, stands=true, support=true, supports=true, knob=true, knobs=true,
+				climbblocker=true, blocker=true, radiator=true, faucet=true, sink=true, toilet=true, shower=true,
+				bathtub=true, plumbing=true, pipe=true, pipes=true, keyboard=true, slot=true, slots=true, keyhole=true,
+				keyslot=true, reception=true, lobby=true, entrance=true, windows=true, curtain=true, curtains=true,
+				mirror=true, phone=true, oven=true, stove=true, fridge=true, television=true, monitor=true, computer=true,
+				vent=true, grate=true, aircon=true, ac=true, fan=true }
+			local CN_STRONG = { "钥匙卡","钥匙","撬棍","手电筒","电池","保险丝","蜡烛","火柴","打火机","线索","证据",
+				"录像带","录音机","相机","药包","绷带","注射器","药瓶","汽油","燃料","阀门","扳手","螺丝刀","锤子","钳子",
+				"齿轮","神器","遗物","水晶","宝石","宝珠","护符","硬币","枪管","滑套","握把","扳机","子弹","弹药","弹匣",
+				"瞄准镜","枪托","提灯","零件","符纸","紙符","符紙","护身符","護身符","平安符","御守","御札","符咒","お札","부적" }
+			local CHARM_CN = { ["符纸"]=true, ["紙符"]=true, ["符紙"]=true, ["护身符"]=true, ["護身符"]=true,
+				["平安符"]=true, ["御守"]=true, ["御札"]=true, ["符咒"]=true, ["お札"]=true, ["부적"]=true }
+			local TASK_STOP = {
+				["the"]=true,["a"]=true,["an"]=true,["to"]=true,["and"]=true,["of"]=true,["in"]=true,["on"]=true,["at"]=true,
+				["for"]=true,["with"]=true,["your"]=true,["you"]=true,["is"]=true,["are"]=true,["it"]=true,["this"]=true,
+				["find"]=true,["get"]=true,["collect"]=true,["bring"]=true,["open"]=true,["search"]=true,["take"]=true,
+				["grab"]=true,["use"]=true,["escape"]=true,["before"]=true,["from"]=true,["into"]=true,["out"]=true,
+				["all"]=true,["then"]=true,["that"]=true,["there"]=true,["somewhere"]=true,["one"]=true,["two"]=true,
+			}
+			local HINT_TOKENS = { hint=true, glow=true, glowing=true, item=true, target=true, pickup=true, collect=true,
+				collectible=true, quest=true, clue=true, objective=true, evidence=true, outline=true, marker=true, highlight=true, part=true }
+			local HINT_BAD = { carrying=true, carried=true, equipped=true, equip=true, aura=true, npc=true, player=true,
+				team=true, friend=true, ally=true, character=true, respawn=true, spawn=true, damage=true, hit=true, attack=true,
+				cooldown=true, invincible=true, protected=true, shield=true, script=true, esp=true,
+				door=true, doors=true, gate=true, gates=true, wall=true, walls=true, window=true, windows=true,
+				floor=true, ceiling=true, roof=true, building=true, elevator=true, stair=true, stairs=true,
+				room=true, rooms=true, corridor=true, hallway=true, hallways=true }
+			local HINT_TARGET_BAD = { door=true, doors=true, gate=true, gates=true, wall=true, walls=true, window=true,
+				windows=true, floor=true, ceiling=true, roof=true, building=true, elevator=true, stair=true, stairs=true,
+				hallway=true, hallways=true, corridor=true, corridors=true, room=true, rooms=true, map=true }
+			local CONTAINER_TOKENS = { drawer=true, dresser=true, searchable=true, chest=true, cabinet=true, locker=true,
+				container=true, crate=true, box=true, desk=true, wardrobe=true, fridge=true, shelf=true, safe=true, closet=true,
+				nightstand=true, cache=true }
+			local ITEM_TAGS = { item=true, items=true, pickup=true, pickups=true, collectible=true, collectables=true,
+				collectable=true, collectibles=true, questitem=true, questitems=true, keyitem=true, keyitems=true,
+				objective=true, objectives=true, targetitem=true, targetitems=true, interactableitem=true, loot=true,
+				lootitem=true, evidence=true, clue=true, gunpart=true, gunparts=true }
+			local ITEM_TAG_NAMES = { "Item", "Pickup", "Collectible", "Collectable", "QuestItem", "KeyItem", "Objective",
+				"TargetItem", "InteractableItem", "Loot", "LootItem", "Evidence", "Clue", "GunPart", "GunParts" }
+			local BAD_TAGS = { notgrabbable=true, protected=true, gofanprotected=true, climbblocker=true }
+			local ITEM_ATTRS = { item=true, itemname=true, itemid=true, itemtype=true, pickup=true, pickupable=true,
+				collectible=true, collectable=true, questitem=true, objective=true, targetitem=true, isitem=true,
+				interactableitem=true, keyitem=true, ispickup=true, itemkey=true }
+			local PICKUP_PHRASES = { "pick up", "pickup", "take", "grab", "collect", "claim", "obtain", "acquire", "retrieve", "steal", "loot" }
+			local PICKUP_CN = { "拾取", "捡起", "拿取", "收集", "获取", "取得", "拿走" }
+			local BAD_ACTIONS = { open=true, close=true, hide=true, search=true, use=true, lock=true, locked=true, unlock=true,
+				enter=true, exit=true, sit=true, sleep=true, talk=true, read=true, buy=true, sell=true, accept=true, knock=true, ring=true }
+			local ITEM_FOLDERS = { items=true, item=true, collectibles=true, collectables=true, pickups=true, pickup=true,
+				questitems=true, keyitems=true, objectives=true, evidence=true, clues=true, loot=true, artifacts=true }
+			local GENERIC_LOOT_FOLDERS = { loot=true, drawerloot=true, drawer=true, drawers=true, junk=true, scrap=true,
+				random=true, randomloot=true, commons=true, filler=true }
+			local CRITICAL_CONCEPTS = { key=true, keycard=true, gunpart=true, evidence=true, clue=true, artifact=true }
+			local NEAR_FIXTURE = { door=true, doors=true, gate=true, gates=true, board=true, boards=true, bulletin=true,
+				pinboard=true, shelf=true, shelves=true, bookshelf=true, bookcase=true, book=true, books=true,
+				readable=true, readablebooks=true, boiler=true, sketch=true, sketches=true, window=true, windows=true,
+				wall=true, walls=true, stair=true, stairs=true, elevator=true, railing=true, sign=true, signboard=true,
+				painting=true, paintings=true, poster=true, posters=true, frame=true, frames=true, corkboard=true,
+				corkboards=true, chandelier=true, chandeliers=true }
+			local DETAIL_FIXTURE_TOKENS = { rivet=true, rivets=true, rim=true, rims=true, boss=true, recess=true, recesses=true,
+				enamel=true, perforation=true, perforations=true, knurled=true, brass=true, celluloid=true, fillet=true,
+				screw=true, screws=true, bolt=true, bolts=true, washer=true, washers=true, hinge=true, hinges=true,
+				molding=true, moulding=true, trim=true, groove=true, grooves=true, bevel=true, bevels=true, flange=true, flanges=true }
+			local NEEDS_CONTEXT = { barrel=true, note=true, page=true, tape=true, cassette=true, gear=true, cog=true,
+				cogwheel=true, valve=true, wrench=true, screwdriver=true, pliers=true, lantern=true, candle=true,
+				radio=true, transmitter=true, recorder=true, bottle=true, gas=true, fuel=true, oil=true, match=true,
+				lighter=true, coin=true, token=true, statue=true, doll=true, photo=true, picture=true, card=true,
+				orb=true, gem=true, crystal=true, gemstone=true, amulet=true, idol=true, talisman=true }
+			local NOISE_ANCESTORS = { climbblockers=true, camera=true, terrain=true, __wuitemesp=true }
+			local HINT_COLOR = Color3.fromRGB(255, 198, 72)
+			local PROMPT_COLOR = Color3.fromRGB(96, 255, 178)
+			local ITEM_COLOR = Color3.fromRGB(0, 229, 255)
+			local SEARCH_COLOR = Color3.fromRGB(255, 128, 64)
+			local SEARCH_LATIN = { "search", "rummage", "searchable", "buscar", "procurar", "rebuscar", "registrar", "vasculhar",
+				"fouiller", "chercher", "durchsuchen", "suchen", "cercare", "cerca", "ricerca", "cercar", "perquisire",
+				"cari", "geledah", "ara", "przeszukaj", "zoeken", "hledat", "etsi", "kutat", "keres" }
+			local SEARCH_WORDS = { "搜索", "搜尋", "搜寻", "翻找", "搜查", "查找", "調べる", "探す", "探る", "あさる",
+				"뒤지기", "뒤져", "찾기", "수색", "ค้นหา", "ค้น", "tìm kiếm", "tìm", "lục", "karıştır",
+				"поиск", "искать", "обыскать", "بحث", "فتش", "ابحث" }
+			local function isSearchAction(raw)
+				local s = lower(trim(raw))
+				if s == "" then return false end
+				if s:find("^search%f[%W]") or s:find("^searching") or s:find("^searchable") or s:find("^searchtab") or s:find("^rummage") then return true end
+				local spaced = " " .. s:gsub("[^%w%s%-_]", " ") .. " "
+				for _, w in ipairs(SEARCH_LATIN) do
+					if s == w or spaced:find(" " .. w .. " ", 1, true) then return true end
+				end
+				for _, w in ipairs(SEARCH_WORDS) do
+					if s:find(lower(w), 1, true) then return true end
+				end
+				return false
+			end
+			local function isSearchThing(raw)
+				if isSearchAction(raw) then return true end
+				local s = lower(tostring(raw or ""))
+				if s:find("search", 1, true) or s:find("rummage", 1, true) then
+					for _, t in ipairs(tokens(raw)) do
+						local st = singular(t)
+						if t == "search" or st == "search" or t == "searchtab" or t == "searchable" or st == "searchable"
+							or t == "searchmarker" or t == "searchmark" or t == "searchhint" or t == "rummage" or st == "rummage" then
+							return true
+						end
+					end
+				end
+				return false
+			end
+
+			local CONTAINER_ROOTS = { drawer=true, dresser=true, searchable=true, chest=true, cabinet=true, locker=true,
+				crate=true, box=true, safe=true, wardrobe=true, fridge=true, nightstand=true, container=true, shelf=true,
+				cache=true, closet=true, desk=true, case=true, bag=true, container2=true }
+
+			local FOLD_MAP = {
+				["á"]="a",["à"]="a",["â"]="a",["ä"]="a",["ã"]="a",["å"]="a",["ā"]="a",["ă"]="a",["ą"]="a",
+				["é"]="e",["è"]="e",["ê"]="e",["ë"]="e",["ē"]="e",["ė"]="e",["ę"]="e",["ě"]="e",
+				["í"]="i",["ì"]="i",["î"]="i",["ï"]="i",["ī"]="i",["į"]="i",["ı"]="i",
+				["ó"]="o",["ò"]="o",["ô"]="o",["ö"]="o",["õ"]="o",["ō"]="o",["ő"]="o",["ø"]="o",["ơ"]="o",
+				["ú"]="u",["ù"]="u",["û"]="u",["ü"]="u",["ū"]="u",["ů"]="u",["ű"]="u",["ư"]="u",
+				["ñ"]="n",["ń"]="n",["ň"]="n",["ç"]="c",["ć"]="c",["č"]="c",["ş"]="s",["ś"]="s",["š"]="s",["ß"]="ss",
+				["ý"]="y",["ÿ"]="y",["ž"]="z",["ź"]="z",["ż"]="z",["ł"]="l",["đ"]="d",["ğ"]="g",["ř"]="r",["ť"]="t",["ď"]="d",
+			}
+			local function fold(s)
+				s = string.lower(tostring(s or ""))
+				s = s:gsub("[\128-\255][\128-\255]", function(c) return FOLD_MAP[c] or c end)
+				s = s:gsub("%s+", " ")
+				return s
+			end
+			local function normTokens(rawText)
+				local out, seen = {}, {}
+				local ok, list = pcall(function()
+					local s = tostring(rawText or "")
+					s = s:gsub("(%l)(%u)", "%1 %2"):gsub("(%a)(%d)", "%1 %2"):gsub("(%d)(%a)", "%1 %2")
+					return s
+				end)
+				list = ok and list or tostring(rawText or "")
+				for _, src in ipairs({ list, tostring(rawText or "") }) do
+					local f = fold(src)
+					for w in string.gmatch(f, "[a-z0-9]+") do
+						if not seen[w] then seen[w] = true out[#out+1] = w end
+					end
+				end
+				return out
+			end
+			local function containsNormPhrase(rawText, aliasFolded)
+				if not aliasFolded or aliasFolded == "" then return false end
+				if aliasFolded:find("[^%z\1-\127]") then
+					return fold(rawText):find(aliasFolded, 1, true) ~= nil
+				end
+				local nt = normTokens(rawText)
+				local at = {}
+				for w in string.gmatch(aliasFolded, "[a-z0-9]+") do at[#at+1] = w end
+				if #at == 0 then return false end
+				if #at == 1 then
+					local target = at[1]
+					for _, w in ipairs(nt) do
+						if w == target or singular(w) == target or singular(target) == w then return true end
+					end
+					return false
+				end
+				for i = 1, #nt - #at + 1 do
+					local ok = true
+					for j = 1, #at do
+						local w = nt[i + j - 1]
+						if not (w == at[j] or singular(w) == at[j] or singular(at[j]) == w) then ok = false break end
+					end
+					if ok then return true end
+				end
+				return false
+			end
+
+			local CONCEPT_SRC = {
+				barrel = "barrel|枪管|槍管|銃身|バレル|총열|배럴|cañón|canon|cañon|cano|canon de arma|lauf|ствол|canna|ลำกล้อง|nòng súng|laras|namlu|lufa|ماسورة",
+				slide = "slide|滑套|套筒|スライド|슬라이드|corredera|corrediça|ferrolho|glissière|glissiere|schlitten|затвор|carrello|สไลด์|khóa nòng|selongsong|sürgü|zamek|مزلاج",
+				grip = "grip|握把|グリップ|그립|empuñadura|agarre|empunhadura|cabo|poignée|poignee|griff|рукоятка|impugnatura|ด้าม|tay cầm|gagang|kabza|chwyt|مقبض",
+				trigger = "trigger|扳机|扳機|トリガー|引き金|방아쇠|트리거|gatillo|gatilho|gâchette|gachette|abzug|спусковой крючок|grilletto|ไก|คอไก|cò súng|pelatuk|tetik|spust|زناد",
+				bullets = "bullets|bullet|ammo|子弹|子彈|弹药|彈藥|弾|弾薬|バレット|총알|탄약|balas|bala|munición|municion|municiones|munição|municao|munições|balles|balle|munitions|kugeln|kugel|munition|пули|пуля|патроны|патрон|proiettili|proiettile|munizioni|กระสุน|đạn|peluru|amunisi|mermi|kule|amunicja|رصاص|ذخيرة",
+				gunpart = "gunpart|gun part|gun parts|枪支部件|槍支部件|枪械部件|部件|零件|銃の部品|部品|총 부품|부품|piezas del arma|pieza del arma|piezas|componentes|peças da arma|pecas da arma|peças|pièces d'arme|pieces d'arme|pièces|waffenteile|waffe teile|teile|части оружия|детали оружия|детали|pezzi dell'arma|pezzi|ชิ้นส่วนปืน|ชิ้นส่วน|bộ phận súng|bagian senjata|silah parçaları|parçalar|części broni|czesci broni|części|أجزاء السلاح|أجزاء",
+				key = "key|keys|钥匙|鑰匙|鍵|カギ|かぎ|열쇠|llave|chave|clé|cle|schlüssel|schlussel|ключ|chiave|กุญแจ|chìa khóa|kunci|anahtar|klucz|مفتاح",
+				keycard = "keycard|key card|门卡|門卡|钥匙卡|鑰匙卡|キーカード|키카드|tarjeta de acceso|tarjeta llave|cartão de acesso|cartao de acesso|carte d'accès|carte d'acces|schlüsselkarte|schlusselkarte|ключ-карта|tessera|การ์ดคีย์|thẻ từ|kartu akses|anahtar kart|karta magnetyczna|بطاقة مفتاح",
+				crowbar = "crowbar|撬棍|铁撬|バール|쇠지렛대|palanca|pé de cabra|pe de cabra|pied-de-biche|brecheisen|лом|piede di porco|ชะแลง|xà beng|linggis|levye|łom|lom|عتلة",
+				flashlight = "flashlight|torch|手电筒|手電筒|懐中電灯|손전등|linterna|lanterna|lampe torche|taschenlampe|фонарик|torcia|ไฟฉาย|đèn pin|den pin|senter|el feneri|latarka|مصباح",
+				battery = "battery|batteries|电池|電池|バッテリー|배터리|batería|bateria|pila|pilha|batterie|pile|батарея|батарейка|batteria|แบตเตอรี่|pin|baterai|pil|bateria|بطارية",
+				fuse = "fuse|保险丝|保險絲|ヒューズ|퓨즈|fusible|fusível|fusivel|sicherung|предохранитель|fusibile|ฟิวส์|cầu chì|cau chi|sekring|sigorta|bezpiecznik|فتيل",
+				clue = "clue|clues|hint|线索|線索|提示|手がかり|ヒント|단서|힌트|pista|indicio|indício|indice|hinweis|улика|подсказка|indizio|เบาะแส|manh mối|manh moi|petunjuk|ipucu|wskazówka|wskazowka|دليل",
+				evidence = "evidence|证据|證據|証拠|증거|prueba|evidencia|prova|evidência|evidencia|preuve|beweis|доказательство|улика|prova|หลักฐาน|bằng chứng|bang chung|bukti|kanıt|kanit|dowód|dowod|دليل",
+				note = "note|notes|笔记|筆記|纸条|紙條|メモ|노트|nota|notas|bilhete|notiz|записка|заметка|biglietto|โน้ต|ghi chú|catatan|not|ملاحظة",
+				page = "page|pages|书页|書頁|页|頁|ページ|페이지|página|pagina|pagina|page|seite|страница|pagina|หน้า|trang|halaman|sayfa|strona|صفحة",
+				medkit = "medkit|med kit|first aid|急救包|医疗包|醫療包|救急箱|구급상자|botiquín|botiquin|kit de primeros auxilios|kit médico|trousse de secours|erste hilfe|аптечка|pronto soccorso|ชุดปฐมพยาบาล|bộ sơ cứu|kotak p3k|ilk yardım çantası|apteczka|حقيبة إسعاف",
+				valve = "valve|阀门|閥門|バルブ|밸브|válvula|valvula|válvula|vanne|ventil|клапан|valvola|วาล์ว|van|katup|valf|zawór|zawor|صمام",
+				wrench = "wrench|spanner|扳手|スパナ|렌치|llave inglesa|chave inglesa|clé à molette|schraubenschlüssel|гаечный ключ|chiave inglese|ประแจ|cờ lê|kunci inggris|anahtar|klucz nastawny|مفتاح ربط",
+				gear = "gear|cog|齿轮|齒輪|歯車|기어|engranaje|engrenagem|engrenage|zahnrad|шестерёнка|ingranaggio|เฟือง|bánh răng|gir|dişli|koło zębate|ترس",
+				tape = "tape|cassette|录像带|錄影帶|磁带|磁帶|テープ|테이프|cinta|fita|bande|kassette|лента|nastro|เทป|băng|pita|kaset|kaseta|شريط",
+				artifact = "artifact|artefact|artifact|神器|遗物|遺物|アーティファクト|유물|artefacto|artefato|artefact|artefakt|артефакт|artefatto|สิ่งประดิษฐ์|cổ vật|artefak|eser|artefakt|قطعة أثرية",
+				gem = "gem|gemstone|crystal|宝石|寶石|水晶|宝石|結晶|보석|gema|cristal|pedra preciosa|gemme|kristall|gemme|самоцвет|кристалл|gemma|cristallo|อัญมณี|คริสตัล|đá quý|permata|mücevher|kristal|gem|kryształ|جوهرة",
+				doll = "doll|玩偶|人偶|ドール|인형|muñeca|boneca|poupée|puppe|кукла|bambola|ตุ๊กตา|búp bê|boneka|oyuncak bebek|lalka|دمية",
+				charm = "charm|charms|paper charm|paper charms|papercharm|ofuda|omamori|talisman|talismans|amulet|amulets|符纸|紙符|符紙|护身符|護身符|平安符|御守|御札|お札|おふだ|부적|amuleto|amuletos|amuleto de papel|talismã|talisma|talismán|fetiche|amulette|amulette en papier|amulettes|papieramulett|ruh talismanı|талисман|оберег|амулет|talismano|amuleto di carta|เครื่องราง|ยันต์|bùa|bùa giấy|jimat|tılsım|muska|talizman|talar|تميمة|تمائم|طلسم",
+			}
+			local function utf8FirstKey(s)
+				local b = s:byte(1)
+				if not b then return "" end
+				if b >= 240 then return s:sub(1, 4) end
+				if b >= 224 then return s:sub(1, 3) end
+				if b >= 192 then return s:sub(1, 2) end
+				return s:sub(1, 1)
+			end
+			local ASCII_CONCEPT, ASCII_PHRASE, NONASCII_INDEX = {}, {}, {}
+			for concept, src in pairs(CONCEPT_SRC) do
+				for alias in string.gmatch(src, "[^|]+") do
+					local a = fold(string.gsub(alias, "^%s+", ""):gsub("%s+$", ""))
+					if a ~= "" then
+						if a:find("[^%z\1-\127]") then
+							local key = utf8FirstKey(a)
+							if not NONASCII_INDEX[key] then NONASCII_INDEX[key] = {} end
+							local list = NONASCII_INDEX[key]
+							list[#list+1] = { a, concept }
+						else
+							local parts = {}
+							for w in string.gmatch(a, "[a-z0-9]+") do parts[#parts+1] = w end
+							if #parts == 1 then ASCII_CONCEPT[parts[1]] = concept
+							elseif #parts == 2 then ASCII_PHRASE[parts[1].." "..parts[2]] = concept
+							elseif #parts == 3 then ASCII_PHRASE[parts[1].." "..parts[2].." "..parts[3]] = concept end
+						end
+					end
+				end
+			end
+			local function conceptOfText(rawText)
+				local raw = tostring(rawText or "")
+				local q = string.lower(raw)
+				for w in string.gmatch(q, "[a-z0-9]+") do
+					local c = ASCII_CONCEPT[w]
+					if c then return c end
+				end
+				local foldedRaw = nil
+				if raw:find("[\128-\255]") then
+					foldedRaw = fold(raw)
+					for w in string.gmatch(foldedRaw, "[a-z0-9]+") do
+						local c = ASCII_CONCEPT[w]
+						if c then return c end
+					end
+				end
+				if raw:find("[A-Z_]") or raw:find("%d") then
+					local nt = tokens(raw)
+					for _, w in ipairs(nt) do
+						local c = ASCII_CONCEPT[w]
+						if c then return c end
+					end
+					for i = 1, #nt - 1 do
+						local c = ASCII_PHRASE[nt[i].." "..nt[i+1]]
+						if c then return c end
+					end
+					for i = 1, #nt - 2 do
+						local c = ASCII_PHRASE[nt[i].." "..nt[i+1].." "..nt[i+2]]
+						if c then return c end
+					end
+				end
+				if raw:find(" ") then
+					local ws = {}
+					for w in string.gmatch(q, "[a-z0-9]+") do ws[#ws+1] = w end
+					for i = 1, #ws - 1 do
+						local c = ASCII_PHRASE[ws[i].." "..ws[i+1]]
+						if c then return c end
+					end
+					for i = 1, #ws - 2 do
+						local c = ASCII_PHRASE[ws[i].." "..ws[i+1].." "..ws[i+2]]
+						if c then return c end
+					end
+				end
+				if foldedRaw then
+					local i, len = 1, #foldedRaw
+					while i <= len do
+						local b = foldedRaw:byte(i)
+						local step = (b and b >= 240) and 4 or (b and b >= 224) and 3 or (b and b >= 192) and 2 or 1
+						local key = foldedRaw:sub(i, i + step - 1)
+						local list = NONASCII_INDEX[key]
+						if list then
+							for k = 1, #list do
+								local e = list[k]
+								if foldedRaw:find(e[1], i, true) then return e[2] end
+							end
+						end
+						i += step
+					end
+				end
+				return nil
+			end
+
+			local LANG_TEXT = {
+				en = { clue = "Clue", target = "Target", item = "Item", prompt = "Pickup", search = "寻找点" },
+				zh = { clue = "目标线索", target = "任务目标", item = "物品", prompt = "可拾取", search = "寻找点" },
+				ja = { clue = "手がかり", target = "ターゲット", item = "アイテム", prompt = "拾得", search = "検索" },
+				ko = { clue = "단서", target = "목표", item = "아이템", prompt = "줍기", search = "검색" },
+				es = { clue = "Pista", target = "Objetivo", item = "Objeto", prompt = "Recoger", search = "Buscar" },
+				pt = { clue = "Pista", target = "Alvo", item = "Item", prompt = "Coletar", search = "Buscar" },
+				fr = { clue = "Indice", target = "Cible", item = "Objet", prompt = "Ramasser", search = "Fouiller" },
+				de = { clue = "Hinweis", target = "Ziel", item = "Gegenstand", prompt = "Aufheben", search = "Durchsuchen" },
+				ru = { clue = "Подсказка", target = "Цель", item = "Предмет", prompt = "Подобрать", search = "Поиск" },
+				th = { clue = "เบาะแส", target = "เป้าหมาย", item = "ไอเทม", prompt = "เก็บ", search = "ค้นหา" },
+				vi = { clue = "Manh mối", target = "Mục tiêu", item = "Vật phẩm", prompt = "Nhặt", search = "Tìm kiếm" },
+				id = { clue = "Petunjuk", target = "Target", item = "Item", prompt = "Ambil", search = "Cari" },
+				tr = { clue = "İpucu", target = "Hedef", item = "Eşya", prompt = "Al", search = "Ara" },
+				pl = { clue = "Wskazówka", target = "Cel", item = "Przedmiot", prompt = "Podnieś", search = "Przeszukaj" },
+				ar = { clue = "دليل", target = "هدف", item = "عنصر", prompt = "التقاط", search = "بحث" },
+			}
+			local LANG_MARKERS = {
+				en = { " find ", " open ", " bring ", " shoot ", " get ", " front desk ", " workbench ", " gun parts ", " code ", " room " },
+				es = { " el ", " la ", " los ", " las ", " para ", " buscar ", " encuentra ", " abre ", " arma ", " piezas ", " llave ", " puerta ", " habitación " },
+				pt = { " o ", " a ", " os ", " as ", " para ", " procurar ", " encontre ", " abra ", " arma ", " peças ", " chave ", " porta ", " quarto " },
+				fr = { " le ", " la ", " les ", " pour ", " trouver ", " ouvrir ", " arme ", " pièces ", " clé ", " porte ", " chambre " },
+				de = { " der ", " die ", " das ", " den ", " finden ", " öffne ", " waffe ", " teile ", " schlüssel ", " tür ", " zimmer " },
+				it = { " il ", " lo ", " gli ", " per ", " trovare ", " apri ", " arma ", " pezzi ", " chiave ", " porta ", " stanza " },
+				id = { " yang ", " dan ", " untuk ", " cari ", " temukan ", " buka ", " senjata ", " bagian ", " kunci ", " kamar " },
+				tr = { " ve ", " için ", " bul ", " aç ", " silah ", " parça ", " anahtar ", " oda " },
+				pl = { " znajdź ", " otwórz ", " broń ", " części ", " klucz ", " pokój " },
+			}
+			local TASK_VERB_WORDS = { find=true, open=true, bring=true, craft=true, shoot=true, get=true, check=true, before=true,
+				the=true, them=true, to=true, at=true, ["in"]=true, on=true, of=true, a=true, an=true, written=true, code=true,
+				out=true, gofan=true, finds=true, your=true, you=true, escape=true, use=true, search=true, take=true,
+				need=true, needed=true, locate=true, collect=true }
+			local CN_TASK_VERBS = { "找到","寻找","尋找","打开","打開","带到","帶到","制作","製作","射击","射擊","前往","逃脱","逃離","收集","拿取","获取","獲取","使用","检查","檢查" }
+			local function logLower(text) return string.lower(tostring(text or "")) end
+
+			local function detectLanguage(sampleTexts)
+				local s = table.concat(sampleTexts, " ")
+				local rawLower = string.lower(s)
+				if s:find("[\208-\209]") then return "ru" end
+				if s:find("\224\184") or s:find("\224\185") then return "th" end
+				if s:find("[\234-\237]") then return "ko" end
+				if s:find("\227[\129-\130]") then return "ja" end
+				if s:find("[\228-\233]") then return "zh" end
+				if s:find("[\216-\219]") then return "ar" end
+				for _, ch in ipairs({ "đ","ơ","ư","ạ","ả","ấ","ầ","ẩ","ẫ","ậ","ắ","ằ","ẳ","ẵ","ặ","ẹ","ẻ","ẽ","ế","ề","ể","ễ","ệ","ỉ","ị","ọ","ỏ","ố","ồ","ổ","ỗ","ộ","ớ","ờ","ở","ỡ","ợ","ụ","ủ","ứ","ừ","ử","ữ","ự","ỳ","ỵ","ỷ","ỹ" }) do
+					if rawLower:find(ch, 1, true) then return "vi" end
+				end
+				local folded = fold(s)
+				local han = " " .. folded:gsub("[^%w%s]", " ") .. " "
+				local best, bestN = nil, 0
+				for _, lang in ipairs({ "en","es","pt","fr","de","it","id","tr","pl" }) do
+					local sc = 0
+					for _, m in ipairs(LANG_MARKERS[lang] or {}) do
+						if han:find(m, 1, true) then sc += 1 end
+					end
+					if sc > bestN then bestN = sc; best = lang end
+				end
+				if best then return best end
+				local ok, loc = pcall(function() return LocalizationService.RobloxLocaleId end)
+				if ok and loc then
+					local p = string.lower(tostring(loc)):sub(1, 2)
+					if LANG_TEXT[p] then return p end
+				end
+				return "en"
+			end
+
+			local function isChipLike(text)
+				local t = trim(text)
+				if t == "" or #t > 36 then return false end
+				if t:find("✓", 1, true) or t:find("✔", 1, true) then return false end
+				if t:match("^[%d%s/%:%.,%-]+$") then return false end
+				local folded = fold(t)
+				local words = {}
+				for w in string.gmatch(folded, "[a-z0-9]+") do words[#words+1] = w end
+				if #words > 4 then return false end
+				for _, w in ipairs(words) do
+					if TASK_VERB_WORDS[w] or TASK_STOP[w] then return false end
+				end
+				for _, cn in ipairs(CN_TASK_VERBS) do if t:find(cn, 1, true) then return false end end
+				return true
+			end
+
+			local scan = { candidates = {}, byRoot = {}, seenTag = {} }
+			local taskKeywords = state.taskKeywords
+			local guiSamples = state.taskGuiSamples
+
+			local function readTaskGui()
+				for k in pairs(taskKeywords) do taskKeywords[k] = nil end
+				for i = #guiSamples, 1, -1 do guiSamples[i] = nil end
+				local phrases, phraseSeen = {}, {}
+				local conceptDisplay = {}
+				state.taskPhrases = phrases
+				state.taskConceptDisplay = conceptDisplay
+				state.taskProgress = nil
+				local samples = {}
+				local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+				if not pg then
+					state.lang = detectLanguage(samples)
+					state.langText = LANG_TEXT[state.lang] or LANG_TEXT.en
+					return
+				end
+				local function isShownInTree(d)
+					local p = d
+					while p and p ~= pg do
+						if p:IsA("GuiObject") and p.Visible == false then return false end
+						if p:IsA("LayerCollector") and p.Enabled == false then return false end
+						p = p.Parent
+					end
+					return true
+				end
+				local count = 0
+				for _, d in ipairs(pg:GetDescendants()) do
+					if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+						local txt = trim(d.Text)
+						if txt ~= "" and isShownInTree(d) then
+							local path = lower(d:GetFullName())
+							local isTaskPanel = path:find("task", 1, true) or path:find("quest", 1, true) or path:find("objective", 1, true) or path:find("mission", 1, true) or path:find("todo", 1, true) or path:find("goal", 1, true)
+							if isTaskPanel then
+								if #samples < 80 then samples[#samples+1] = clip(txt, 100) end
+								if #guiSamples < 10 then guiSamples[#guiSamples+1] = clip(txt, 56) end
+								local prog = txt:match("^%s*(%d+%s*/%s*%d+)%s*$")
+								if prog and not state.taskProgress then state.taskProgress = prog:gsub("%s+", "") end
+								for w in string.gmatch(txt, "[A-Za-z][A-Za-z0-9]+") do
+									local lw = string.lower(w)
+									local sw = singular(lw)
+									if #lw >= 3 and not TASK_STOP[lw] and not TASK_STOP[sw] and lw ~= "finds" and lw ~= "gofan" then
+										taskKeywords[lw] = true
+										taskKeywords[sw] = true
+									end
+								end
+								if isChipLike(txt) then
+									local norm = fold(txt)
+									if norm ~= "" and not phraseSeen[norm] then
+										phraseSeen[norm] = true
+										local concept = conceptOfText(txt)
+										phrases[#phrases+1] = { display = txt, norm = norm, concept = concept }
+										if concept then
+											local oldDisp = conceptDisplay[concept]
+											if not oldDisp or #txt < #oldDisp then conceptDisplay[concept] = txt end
+										end
+									end
+								end
+								count += 1
+								if count > 1500 then break end
+							end
+						end
+					end
+				end
+				state.lang = detectLanguage(samples)
+				state.langText = LANG_TEXT[state.lang] or LANG_TEXT.en
+			end
+
+			local function isNoiseAncestor(inst, ignoreCamera)
+				local p = inst
+				while p and p ~= workspace and p ~= game do
+					local ln = lower(p.Name)
+					if NOISE_ANCESTORS[ln] and not (ignoreCamera and ln == "camera") then return true end
+					if p:IsA("Model") and (p:FindFirstChildOfClass("Humanoid") or p:FindFirstChildOfClass("AnimationController")) then return true end
+					local ok, tags = pcall(CollectionService.GetTags, CollectionService, p)
+					if ok and type(tags) == "table" then
+						for _, t in ipairs(tags) do if BAD_TAGS[lower(t)] then return true end end
+					end
+					p = p.Parent
+				end
+				if LocalPlayer and LocalPlayer.Character and inst:IsDescendantOf(LocalPlayer.Character) then return true end
+				return false
+			end
+
+			local function getRoot(inst)
+				if inst:IsA("Model") or inst:IsA("Tool") then return inst end
+				local p = inst.Parent
+				local steps = 0
+				while p and p ~= workspace and p ~= game and steps < 3 do
+					if p:IsA("Tool") then return p end
+					if p:IsA("Model") then
+						if p:FindFirstChildOfClass("Humanoid") or p:FindFirstChildOfClass("AnimationController") then return inst end
+						return p
+					end
+					p = p.Parent
+					steps += 1
+				end
+				return inst
+			end
+
+			local function containerRootOf(inst)
+				if not inst then return nil end
+				local cur = inst
+				local topModel = nil
+				for _ = 1, 5 do
+					local p = cur.Parent
+					if not p or p == workspace or p == game then break end
+					local ln = lower(p.Name)
+					if ln == "camera" or ln == "terrain" then break end
+					if p:IsA("Model") then
+						topModel = p
+						cur = p
+					elseif p:IsA("Folder") then
+						cur = p
+					else
+						break
+					end
+				end
+				if topModel then return topModel end
+				if inst:IsA("Model") or inst:IsA("BasePart") then return inst end
+				return inst.Parent
+			end
+
+			local function getBounds(root)
+				local ok, cf, sz = pcall(function()
+					if root:IsA("BasePart") then
+						return root.CFrame, root.Size
+					elseif root:IsA("Model") then
+						return root:GetBoundingBox()
+					end
+					return nil, nil
+				end)
+				if ok and cf and sz then return cf, sz end
+				return nil, nil
+			end
+
+			local function addCandidate(inst, score, label, reason, kind, extra)
+				if not inst or inst == workspace or inst == game then return end
+				if isNoiseAncestor(inst, kind == "search") then return end
+				local root = getRoot(inst)
+				local ok, tags = pcall(CollectionService.GetTags, CollectionService, root)
+				if ok and type(tags) == "table" then
+					for _, t in ipairs(tags) do if BAD_TAGS[lower(t)] then return end end
+				end
+				local cf, sz = getBounds(root)
+				if not cf or not sz then return end
+				local maxDim = math.max(sz.X, sz.Y, sz.Z)
+				if maxDim > 60 or maxDim < 0.12 then return end
+				local prev = scan.byRoot[root]
+				if prev then
+					if score > prev.score then prev.score = score prev.label = label prev.kind = kind end
+					prev.reasons[reason] = true
+					if extra then
+						if extra.task then prev.task = true end
+						if extra.concept then prev.concept = extra.concept end
+						if extra.display then prev.display = extra.display end
+					end
+					return
+				end
+				local rec = {
+					root = root, score = score, label = label, kind = kind,
+					reasons = { [reason] = true },
+					rootPath = root:GetFullName(),
+					size = sz, pos = cf.Position,
+					task = extra and extra.task or false,
+					concept = extra and extra.concept or nil,
+					display = extra and extra.display or nil,
+				}
+				scan.byRoot[root] = rec
+				scan.candidates[#scan.candidates+1] = rec
+			end
+
+			local function hasVisiblePart(root)
+				if root:IsA("BasePart") then return root.Transparency < 0.98 end
+				for _, d in ipairs(root:GetDescendants()) do
+					if d:IsA("BasePart") and d.Transparency < 0.98 then return true end
+				end
+				return false
+			end
+
+			local function isCraftFixture(d)
+				local p = d.Parent
+				local depth = 0
+				while p and p ~= workspace and p ~= game and depth < 6 do
+					local ln = lower(p.Name)
+					if ln:find("craftingbench", 1, true) or ln:find("workbench", 1, true) or ln:find("weaponbench", 1, true) or ln:find("gunparticons", 1, true) or ln:find("itemicons", 1, true) then
+						return true
+					end
+					if p:IsA("Model") then
+						local attrs = p:GetAttributes()
+						if attrs.PartCount ~= nil or attrs.Has_Barrel ~= nil or attrs.Has_Slide ~= nil or attrs.Has_Grip ~= nil or attrs.Has_Trigger ~= nil or attrs.Has_Bullets ~= nil then
+							return true
+						end
+					end
+					p = p.Parent
+					depth += 1
+				end
+				return false
+			end
+
+			local VEHICLE_WORDS = { van=true, truck=true, vehicle=true, bus=true, ambulance=true, wagon=true, tractor=true,
+				forklift=true, trailer=true, caravan=true, boat=true, ship=true, train=true, tram=true, carriage=true,
+				car=true, motorhome=true, suv=true, van=true }
+			local VEHICLE_PHRASES = { "last ride", "south road", "road service", "service van", "food truck" }
+			local function isVehicleFixture(d)
+				local p = d.Parent
+				local depth = 0
+				while p and p ~= workspace and p ~= game and depth < 6 do
+					local ln = lower(p.Name)
+					for _, ph in ipairs(VEHICLE_PHRASES) do if ln:find(ph, 1, true) then return true end end
+					for _, t in ipairs(tokens(p.Name)) do
+						local st = singular(t)
+						if VEHICLE_WORDS[t] or VEHICLE_WORDS[st] then return true end
+					end
+					if p:IsA("Model") then
+						local ok, seat = pcall(function() return p:FindFirstChildWhichIsA("VehicleSeat", true) end)
+						if ok and seat then return true end
+					end
+					p = p.Parent
+					depth += 1
+				end
+				return false
+			end
+
+			local function classifyRoot(root)
+				local container, fixture = false, false
+				local ln = lower(root.Name)
+				for _, t in ipairs(tokens(root.Name)) do
+					local st = singular(t)
+					if CONTAINER_ROOTS[t] or CONTAINER_ROOTS[st] then container = true end
+					if STRUCTURAL_CONTEXT[t] or STRUCTURAL_CONTEXT[st] then fixture = true end
+				end
+				if ln:find("drawer", 1, true) or ln:find("dresser", 1, true) or ln:find("chest", 1, true) or ln:find("cabinet", 1, true) or ln:find("locker", 1, true) or ln:find("crate", 1, true) or ln:find("nightstand", 1, true) or ln:find("wardrobe", 1, true) then
+					container = true
+				end
+				if ln:find("craftingbench", 1, true) or ln:find("workbench", 1, true) then
+					fixture = true
+					container = false
+				end
+				return container, fixture
+			end
+
+			local function taskInfoForName(rawName, concept)
+				local display = concept and state.taskConceptDisplay[concept] or nil
+				local phrases = state.taskPhrases or {}
+				for i = 1, #phrases do
+					local ph = phrases[i]
+					if ph.norm and containsNormPhrase(rawName, ph.norm) then
+						return ph.display, ph.concept or concept
+					end
+				end
+				if display then return display, concept end
+				return nil, concept
+			end
+
+			local function nearFixtureInfo(d)
+				local p = d.Parent
+				local depth = 0
+				while p and p ~= workspace and p ~= game and depth < 3 do
+					local ln = lower(p.Name)
+					local isContainer, isFixture, isDoor = false, false, false
+					for _, t in ipairs(tokens(p.Name)) do
+						local st = singular(t)
+						if CONTAINER_ROOTS[t] or CONTAINER_ROOTS[st] then isContainer = true end
+						if NEAR_FIXTURE[t] or NEAR_FIXTURE[st] then isFixture = true end
+						if t == "door" or t == "doors" or st == "door" or t == "gate" or t == "gates" then isDoor = true end
+					end
+					if ln:find("door", 1, true) or ln:find("gate", 1, true) then isDoor = true isFixture = true end
+					if isContainer then return false, false end
+					if isFixture then return true, isDoor end
+					p = p.Parent
+					depth += 1
+				end
+				return false, false
+			end
+
+			local function isDetailFixture(d)
+				local p = d.Parent
+				if not p or not p:IsA("Model") then return false end
+				local hits = 0
+				for _, c in ipairs(p:GetChildren()) do
+					if c ~= d and c:IsA("BasePart") and #c:GetChildren() == 0 then
+						for _, t in ipairs(tokens(c.Name)) do
+							if DETAIL_FIXTURE_TOKENS[t] or DETAIL_FIXTURE_TOKENS[singular(t)] then
+								hits += 1
+								break
+							end
+						end
+						if hits >= 2 then return true end
+					end
+				end
+				return false
+			end
+
+			local function checkNameCandidate(d)
+				local rawName = tostring(d.Name or "")
+				local nameTokens = tokens(rawName)
+				local lowerName = string.lower(rawName)
+				if GENERIC_NAMES[lowerName] or GENERIC_NAMES[singular(lowerName)] then return end
+				local concept = conceptOfText(rawName)
+				local structuralHit = false
+				local hasGun, hasPartWord = false, false
+				local strongHit, normalHit = nil, nil
+				for _, t in ipairs(nameTokens) do
+					local st = singular(t)
+					if STRUCTURAL_CONTEXT[t] or STRUCTURAL_CONTEXT[st] then structuralHit = true end
+					if t == "gun" or t == "pistol" or t == "rifle" or t == "weapon" then hasGun = true end
+					if t == "part" or t == "parts" or st == "part" or t == "piece" then hasPartWord = true end
+					if STRONG[t] or STRONG[st] then strongHit = strongHit or t end
+					if NORMAL[t] or NORMAL[st] then normalHit = normalHit or t end
+				end
+				if not strongHit and hasGun and hasPartWord then strongHit = "gunpart" end
+				local badStructure = structuralHit and (lowerName:find("handle", 1, true) or lowerName:find("screw", 1, true) or lowerName:find("panel", 1, true) or lowerName:find("craftingbench", 1, true) or lowerName:find("workbench", 1, true) or lowerName:find("keyboard", 1, true) or lowerName:find("keyslot", 1, true) or lowerName:find("keyhole", 1, true) or lowerName:find("peg", 1, true) or lowerName:find("pin", 1, true) or lowerName:find("holder", 1, true) or lowerName:find("bracket", 1, true) or lowerName:find("mount", 1, true) or lowerName:find("knob", 1, true))
+				if badStructure then
+					strongHit = nil
+					normalHit = nil
+					concept = nil
+				end
+				if concept then strongHit = strongHit or concept end
+				local cnHit = nil
+				if rawName:find("[\128-\255]") and not concept then
+					for _, w in ipairs(CN_STRONG) do if rawName:find(w, 1, true) then cnHit = w break end end
+					if cnHit then strongHit = strongHit or cnHit end
+				end
+				if not (strongHit or normalHit or cnHit) then return end
+				if isCraftFixture(d) then return end
+				if (concept == "charm" or strongHit == "charm" or (cnHit and CHARM_CN[cnHit])) and isVehicleFixture(d) then return end
+				local root = getRoot(d)
+				local containerBoost = false
+				if root ~= d then
+					local isContainer, isFixture = classifyRoot(root)
+					if isFixture and not isContainer then
+						strongHit = nil normalHit = nil cnHit = nil concept = nil
+						return
+					end
+					if isContainer then containerBoost = true end
+				end
+				if not (strongHit or normalHit or cnHit) then return end
+				local _, sz = getBounds(root)
+				if not sz then return end
+				if math.max(sz.X, sz.Y, sz.Z) > 10 then return end
+				if not hasVisiblePart(root) then return end
+				local folderHit = nil
+				local genericLootHit = nil
+				local p = d.Parent
+				local depth = 0
+				while p and p ~= workspace and p ~= game and depth < 5 do
+					local ln = lower(p.Name)
+					for _, t in ipairs(tokens(p.Name)) do
+						local st = singular(t)
+						if ITEM_FOLDERS[t] or ITEM_FOLDERS[st] then folderHit = folderHit or p.Name end
+						if GENERIC_LOOT_FOLDERS[t] or GENERIC_LOOT_FOLDERS[st] then genericLootHit = genericLootHit or p.Name end
+					end
+					if ln:find("loot", 1, true) or ln:find("drawer", 1, true) then genericLootHit = genericLootHit or p.Name end
+					p = p.Parent
+					depth += 1
+				end
+				local taskDisplay, taskConcept = taskInfoForName(rawName, concept)
+				local matchedTask = taskDisplay ~= nil
+				if not matchedTask then
+					for _, t in ipairs(nameTokens) do
+						if taskKeywords[t] or taskKeywords[singular(t)] then matchedTask = true break end
+					end
+				end
+				if cnHit and taskKeywords[cnHit] then matchedTask = true end
+				if isDetailFixture(d) and not (matchedTask or folderHit or containerBoost) then return end
+				local signalKey = concept or cnHit or strongHit
+				if signalKey and (NEEDS_CONTEXT[signalKey] or NEEDS_CONTEXT[singular(signalKey)]) and not (matchedTask or folderHit or containerBoost) then
+					return
+				end
+				local mounted, doorMounted = nearFixtureInfo(d)
+				if doorMounted then return end
+				if mounted and not matchedTask then return end
+				if genericLootHit and not matchedTask and not CRITICAL_CONCEPTS[concept or ""] and state.config.Strict ~= false then return end
+				local lt = state.langText or LANG_TEXT.en
+				if strongHit or cnHit then
+					local score = 58
+					local reason = "名称:" .. (cnHit or strongHit)
+					if hasVisiblePart(d) then score += 10 reason ..= "+可见" end
+					if matchedTask then score += 15 reason ..= "+任务词" end
+					if containerBoost then score += 10 reason ..= "+容器内" end
+					if folderHit then score += 20 reason ..= "+物品目录" end
+					local displayLabel = clip(d.Name, 36)
+					if taskDisplay then
+						displayLabel = taskDisplay
+					elseif root ~= d and root.Name ~= "" and not root.Name:match("^Part") and not root.Name:match("^Model") and not root.Name:match("^MeshPart") then
+						for _, t in ipairs(tokens(root.Name)) do
+							if STRONG[t] or NORMAL[t] then displayLabel = clip(root.Name, 36) break end
+						end
+					end
+					local label = (matchedTask and (lt.target .. " · ") or (lt.item .. " · ")) .. displayLabel
+					addCandidate(d, math.min(score, 100), label, reason, "name", { task = matchedTask, concept = taskConcept or concept, display = taskDisplay })
+				elseif normalHit and (matchedTask or (state.config.Strict == false and (folderHit or containerBoost))) then
+					local score = 50
+					local reason = "名称:" .. normalHit
+					if hasVisiblePart(d) then score += 10 reason ..= "+可见" end
+					if matchedTask then score += 15 reason ..= "+任务词" end
+					if containerBoost then score += 10 reason ..= "+容器内" end
+					if folderHit then score += 20 reason ..= "+物品目录" end
+					local displayLabel = taskDisplay or clip(d.Name, 36)
+					local label = (matchedTask and (lt.target .. " · ") or (lt.item .. " · ")) .. displayLabel
+					addCandidate(d, math.min(score, 100), label, reason, "name", { task = matchedTask, concept = taskConcept or concept, display = taskDisplay })
+				end
+			end
+
+			local function scanOnce(gen)
+				scan.candidates = {}
+				scan.byRoot = {}
+				scan.seenTag = {}
+				readTaskGui()
+				local scanned = 0
+				local descendants = workspace:GetDescendants()
+				local lastYield = os.clock()
+				for i = 1, #descendants do
+					local d = descendants[i]
+					scanned += 1
+					local cls = d.ClassName
+					if cls == "Highlight" then
+						if d.Enabled then
+							local target = d.Adornee or d.Parent
+							if target and (target:IsA("BasePart") or target:IsA("Model") or target:IsA("Tool")) and not isNoiseAncestor(target) and not isNoiseAncestor(d) then
+								local ht = tokens(d.Name)
+								local hintHit, hintName = false, nil
+								local bad = false
+								for _, t in ipairs(ht) do
+									local st = singular(t)
+									if HINT_BAD[t] or HINT_BAD[st] then bad = true end
+									if HINT_TOKENS[t] or HINT_TOKENS[st] then hintHit = true hintName = t end
+								end
+								local targetBad = false
+								for _, t in ipairs(tokens(target.Name)) do
+									local st = singular(t)
+									if HINT_TARGET_BAD[t] or HINT_TARGET_BAD[st] then targetBad = true break end
+								end
+								if hintHit and not bad and not targetBad then
+									local score, reason = 70, "高亮线索:" .. clip(d.Name, 24)
+									local container = false
+									for _, t in ipairs(tokens(target.Name)) do
+										local st = singular(t)
+										if CONTAINER_TOKENS[t] or CONTAINER_TOKENS[st] then container = true end
+									end
+									local okT, tg = pcall(CollectionService.GetTags, CollectionService, target)
+									if okT and type(tg) == "table" then
+										for _, x in ipairs(tg) do
+											local lx = lower(x)
+											if CONTAINER_TOKENS[lx] or lx == "searchable" or lx == "drawer" then container = true end
+										end
+									end
+									if container then score += 15 reason ..= "+容器" end
+									local taskHit = false
+									for _, t in ipairs(ht) do
+										local st = singular(t)
+										if taskKeywords[t] or taskKeywords[st] or ((t == "part" or st == "part") and (taskKeywords.part or taskKeywords.parts or taskKeywords.gun)) then
+											taskHit = true
+											break
+										end
+									end
+									if taskHit then score += 10 reason ..= "+任务词" end
+									local lt = state.langText or LANG_TEXT.en
+									local hConcept = conceptOfText(d.Name)
+									if not hConcept then hConcept = conceptOfText(target.Name) end
+									if not (hConcept == "charm" and isVehicleFixture(target)) then
+										local hTask = hConcept and state.taskConceptDisplay[hConcept] or nil
+										local hDisplay = hTask or (hConcept and clip(target.Name, 24)) or nil
+										local label
+										if hTask then
+											label = lt.target .. " · " .. hTask .. " · " .. clip(d.Name, 20)
+											score += 5
+										elseif hConcept then
+											label = lt.item .. " · " .. hDisplay .. " · " .. clip(d.Name, 20)
+											score += 5
+										else
+											label = lt.clue .. " · " .. clip(d.Name, 24)
+										end
+										addCandidate(target, math.min(score, 100), label, reason, "hint", { task = hTask ~= nil, concept = hConcept, display = hDisplay })
+									end
+								end
+							end
+						end
+					elseif cls == "ProximityPrompt" then
+						if d.Enabled then
+							local action = lower(d.ActionText)
+							local actTok = tokens(d.ActionText)
+							local badAct = false
+							for _, t in ipairs(actTok) do if BAD_ACTIONS[t] then badAct = true end end
+							local isPickup = false
+							for _, ph in ipairs(PICKUP_PHRASES) do
+								if action == ph or action:find("^" .. ph:gsub(" ", "%%s+") .. "%f[%A]") then isPickup = true break end
+							end
+							if not isPickup then
+								for _, cn in ipairs(PICKUP_CN) do
+									if action:find(cn, 1, true) then isPickup = true break end
+								end
+							end
+							if isPickup and not badAct then
+								local parent = d.Parent
+								if parent and (parent:IsA("BasePart") or parent:IsA("Model") or parent:IsA("Attachment")) then
+									local anchor = parent
+									if anchor:IsA("Attachment") and anchor.Parent then anchor = anchor.Parent end
+									local score, reason = 70, "拾取提示:" .. clip(d.ActionText, 18)
+									local oConcept = conceptOfText(d.ObjectText .. " " .. parent.Name)
+									for _, t in ipairs(tokens(d.ObjectText)) do
+										if STRONG[t] or STRONG[singular(t)] or NORMAL[t] or NORMAL[singular(t)] then score += 10 reason ..= "+物品名" break end
+									end
+									if oConcept then score += 10 reason ..= "+概念" end
+									for _, t in ipairs(tokens(parent.Name)) do
+										if taskKeywords[t] or taskKeywords[singular(t)] then score += 10 reason ..= "+任务词" break end
+									end
+									local oDisplay = oConcept and state.taskConceptDisplay[oConcept] or nil
+									if oDisplay then score += 10 reason ..= "+任务词" end
+									local lt = state.langText or LANG_TEXT.en
+									local label = oDisplay or (d.ObjectText ~= "" and clip(d.ObjectText, 32) or (parent.Name ~= "" and clip(parent.Name, 32) or "?"))
+									addCandidate(anchor, math.min(score, 100), lt.prompt .. " · " .. label, reason, "prompt", { task = oDisplay ~= nil, concept = oConcept, display = oDisplay })
+								end
+							end
+							if isSearchAction(d.ActionText) then
+								local anchor = containerRootOf(d.Parent)
+								if anchor then
+									local lt = state.langText or LANG_TEXT.en
+									addCandidate(anchor, 60, lt.search .. " · " .. clip(anchor.Name, 30), "搜索提示:" .. clip(d.ActionText, 16), "search")
+								end
+							end
+						end
+					elseif cls == "Tool" then
+						if d:IsDescendantOf(workspace) and not (LocalPlayer and LocalPlayer.Character and d:IsDescendantOf(LocalPlayer.Character)) then
+							local score, reason = 82, "Tool可拾取"
+							local c = conceptOfText(d.Name)
+							local disp = c and state.taskConceptDisplay[c] or nil
+							for _, t in ipairs(tokens(d.Name)) do
+								if taskKeywords[t] or taskKeywords[singular(t)] then score += 10 reason ..= "+任务词" break end
+							end
+							if disp then score += 10 reason ..= "+任务词" end
+							local lt = state.langText or LANG_TEXT.en
+							addCandidate(d, math.min(score, 100), (disp and (lt.target .. " · " .. disp) or (lt.item .. " · " .. clip(d.Name, 36))), reason, "tool", { task = disp ~= nil, concept = c, display = disp })
+						end
+					elseif cls == "Model" or d:IsA("BasePart") then
+						if cls == "Model" then
+							local attrs = d:GetAttributes()
+							for k, v in pairs(attrs) do
+								if ITEM_ATTRS[lower(k)] and v ~= nil and v ~= false and v ~= "" then
+									local c = conceptOfText(d.Name)
+									local disp = c and state.taskConceptDisplay[c] or nil
+									local lt = state.langText or LANG_TEXT.en
+									addCandidate(d, 90, lt.target .. " · " .. (disp or clip(d.Name, 36)), "属性:" .. clip(k, 18), "attr", { task = true, concept = c, display = disp })
+									break
+								end
+							end
+							for k, v in pairs(attrs) do
+								local lk = lower(k)
+								if (lk:find("search", 1, true) or lk:find("rummage", 1, true)) and v ~= nil and v ~= false and v ~= "" then
+									local lt = state.langText or LANG_TEXT.en
+									addCandidate(d, 60, lt.search .. " · " .. clip(d.Name, 30), "属性:" .. clip(k, 16), "search")
+									break
+								end
+							end
+						end
+						if isSearchThing(d.Name) then
+							local anchor = containerRootOf(d)
+							if anchor then
+								local lt = state.langText or LANG_TEXT.en
+								addCandidate(anchor, 60, lt.search .. " · " .. clip(anchor.Name, 30), "搜索标记:" .. clip(d.Name, 16), "search")
+							end
+						end
+						checkNameCandidate(d)
+					end
+					if i % 96 == 0 and os.clock() - lastYield > 0.004 then
+						task.wait()
+						if not state.enabled or state.gen ~= gen then return nil end
+						lastYield = os.clock()
+					end
+				end
+				-- CollectionService 标签
+				for _, tagName in ipairs(ITEM_TAG_NAMES) do
+					for _, variant in ipairs({ tagName, string.lower(tagName) }) do
+						local ok, insts = pcall(CollectionService.GetTagged, CollectionService, variant)
+						if ok and type(insts) == "table" then
+							for _, inst in ipairs(insts) do
+								if not scan.seenTag[inst] and inst:IsDescendantOf(workspace) and (inst:IsA("BasePart") or inst:IsA("Model") or inst:IsA("Tool")) then
+									scan.seenTag[inst] = true
+									local score, reason = 86, "标签:" .. clip(variant, 20)
+									local c = conceptOfText(inst.Name)
+									local disp = c and state.taskConceptDisplay[c] or nil
+									for _, t in ipairs(tokens(inst.Name)) do
+										if taskKeywords[t] or taskKeywords[singular(t)] then score += 10 reason ..= "+任务词" break end
+									end
+									if disp then score += 10 reason ..= "+任务词" end
+									local lt = state.langText or LANG_TEXT.en
+									addCandidate(inst, math.min(score, 100), (disp and (lt.target .. " · " .. disp) or (lt.item .. " · " .. clip(inst.Name, 36))), reason, "tag", { task = disp ~= nil, concept = c, display = disp })
+								end
+							end
+						end
+					end
+				end
+				for _, tagName in ipairs({ "Searchable", "SearchContainer", "SearchableContainer", "Search", "SearchTab", "Rummage", "Rummageable" }) do
+					for _, variant in ipairs({ tagName, string.lower(tagName) }) do
+						local ok, insts = pcall(CollectionService.GetTagged, CollectionService, variant)
+						if ok and type(insts) == "table" then
+							for _, inst in ipairs(insts) do
+								if inst:IsDescendantOf(workspace) and (inst:IsA("BasePart") or inst:IsA("Model")) then
+									local anchor = containerRootOf(inst)
+									if anchor then
+										local lt = state.langText or LANG_TEXT.en
+										addCandidate(anchor, 60, lt.search .. " · " .. clip(anchor.Name, 30), "标签:" .. clip(variant, 20), "search")
+									end
+								end
+							end
+						end
+					end
+				end
+				state.scanned = scanned
+				local scored = {}
+				for _, c in ipairs(scan.candidates) do
+					if c.score >= 45 then scored[#scored+1] = c end
+				end
+				table.sort(scored, function(a, b) return a.score > b.score end)
+				return scored
+			end
+
+			local parentGui
+			do
+				local ok, h = pcall(function() return gethui and gethui() end)
+				if ok and h then parentGui = h else parentGui = game:GetService("CoreGui") end
+			end
+			local function u2(x, y) return UDim2.fromOffset(x, y) end
+			local function evis(o, v)
+				if o and o.Visible ~= v then pcall(function() o.Visible = v end) end
+			end
+			local function esv(o, k, v)
+				if o then pcall(function() o[k] = v end) end
+			end
+			local function mkFrame(parent, bg)
+				local f = Instance.new("Frame")
+				f.BorderSizePixel = 0
+				f.BackgroundTransparency = bg and 0 or 1
+				f.Active = false
+				f.Parent = parent
+				return f
+			end
+			local function mkText(parent, font)
+				local t = Instance.new("TextLabel")
+				t.BackgroundTransparency = 1
+				t.BorderSizePixel = 0
+				t.AnchorPoint = Vector2.new(0.5, 0.5)
+				t.Text = ""
+				t.RichText = false
+				t.TextWrapped = false
+				t.Font = font or Enum.Font.GothamBold
+				t.TextStrokeColor3 = Color3.new(0, 0, 0)
+				t.TextStrokeTransparency = 0
+				t.Visible = false
+				t.Parent = parent
+				return t
+			end
+
+			local rootGui, hlFolder, scenes, renderConnName = nil, nil, {}, "WuScript_ItemESP_Engine"
+			local function makeScene()
+				local sc = { cur = {}, objs = {} }
+				local function reg(o) sc.objs[#sc.objs+1] = o return o end
+				sc.shadow = reg(mkFrame(rootGui))
+				local shs = Instance.new("UIStroke")
+				shs.Color = Color3.new(0, 0, 0)
+				shs.Thickness = 3
+				shs.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				shs.Parent = sc.shadow
+				sc.shadowStroke = shs
+				sc.fill = reg(mkFrame(rootGui, true))
+				sc.fill.BackgroundColor3 = ITEM_COLOR
+				sc.fill.BackgroundTransparency = 0.93
+				sc.box = reg(mkFrame(rootGui))
+				local st = Instance.new("UIStroke")
+				st.Color = ITEM_COLOR
+				st.Thickness = 1
+				st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+				st.Parent = sc.box
+				sc.boxStroke = st
+				sc.corners = {}
+				for i = 1, 8 do
+					local c = reg(mkFrame(rootGui, true))
+					sc.corners[i] = c
+				end
+				sc.name = reg(mkText(rootGui, Enum.Font.GothamBold))
+				sc.dist = reg(mkText(rootGui, Enum.Font.GothamMedium))
+				sc.arrow = reg(mkText(rootGui, Enum.Font.GothamBold))
+				sc.arrow.Text = "▲"
+				sc.arrow.Size = u2(26, 26)
+				sc.arrow.TextSize = 20
+				sc.hl = Instance.new("Highlight")
+				sc.hl.Name = "WuItemESPGlow"
+				sc.hl.Enabled = false
+				sc.hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				sc.hl.Parent = hlFolder
+				sc.hideAll = function()
+					evis(sc.box, false); evis(sc.shadow, false); evis(sc.fill, false)
+					for i = 1, 8 do evis(sc.corners[i], false) end
+					evis(sc.name, false); evis(sc.dist, false); evis(sc.arrow, false)
+					if sc.hl and sc.hl.Enabled then pcall(function() sc.hl.Enabled = false end) end
+					sc.root = nil
+				end
+				sc.destroy = function()
+					for _, o in ipairs(sc.objs) do pcall(function() o:Destroy() end) end
+					if sc.hl then pcall(function() sc.hl:Destroy() end) end
+				end
+				sc.hideAll()
+				return sc
+			end
+
+			local function ensureGui()
+				if rootGui and rootGui.Parent then return end
+				rootGui = Instance.new("ScreenGui")
+				rootGui.Name = "WuScript_ItemESP"
+				rootGui.IgnoreGuiInset = true
+				rootGui.ResetOnSpawn = false
+				rootGui.DisplayOrder = 6
+				rootGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+				rootGui.Parent = parentGui
+				pcall(function() if syn and syn.protect_gui then syn.protect_gui(rootGui) end end)
+				hlFolder = workspace:FindFirstChild("__WuItemESP")
+				if not hlFolder then
+					hlFolder = Instance.new("Folder")
+					hlFolder.Name = "__WuItemESP"
+					hlFolder.Parent = workspace
+				end
+				scenes = {}
+			end
+
+			local function getActiveList(camPos)
+				local cfg = state.config
+				local strict = cfg.Strict ~= false
+				local minScore = strict and 65 or 45
+				local items, searches = {}, {}
+				for _, c in ipairs(state.candidates) do
+					local kind = c.kind
+					if kind == "hint" and cfg.ShowHints == false then
+						-- skip
+					elseif kind == "prompt" and cfg.ShowPrompts == false then
+						-- skip
+					elseif kind == "search" then
+						if cfg.ShowSearch ~= false and c.score >= 50 then
+							searches[#searches + 1] = c
+						end
+					elseif c.score >= minScore then
+						items[#items + 1] = c
+					end
+				end
+				if camPos then
+					table.sort(searches, function(a, b)
+						if not a.pos or not b.pos then return a.score > b.score end
+						return (a.pos - camPos).Magnitude < (b.pos - camPos).Magnitude
+					end)
+				end
+				local out = {}
+				for _, c in ipairs(items) do out[#out + 1] = c end
+				for _, c in ipairs(searches) do out[#out + 1] = c end
+				return out
+			end
+
+			local function colorFor(kind)
+				if kind == "hint" then return HINT_COLOR end
+				if kind == "prompt" then return PROMPT_COLOR end
+				if kind == "search" then return SEARCH_COLOR end
+				return ITEM_COLOR
+			end
+
+			local function updateScene(sc, c, cam, vp, camPos, cfg, allowArrow)
+				local root = c.root
+				if not root or not root.Parent or not root:IsDescendantOf(workspace) then
+					sc.hideAll()
+					return
+				end
+				local cf, sz = getBounds(root)
+				if not cf or not sz then sc.hideAll() return end
+				local center = cf.Position
+				local dist = (center - camPos).Magnitude
+				local maxD = math.max(tonumber(cfg.MaxDistance) or 1000, 50)
+				if dist > maxD then sc.hideAll() return end
+				local col = colorFor(c.kind)
+				local fade = math.clamp((maxD - dist) / math.max(maxD * 0.18, 1), 0, 1)
+				local op = 0.95
+				local hx, hy, hz = sz.X * 0.5, sz.Y * 0.5, sz.Z * 0.5
+				local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+				local front = 0
+				for _, sx in ipairs({ -1, 1 }) do
+					for _, sy in ipairs({ -1, 1 }) do
+						for _, szv in ipairs({ -1, 1 }) do
+							local wp = cf * Vector3.new(hx * sx, hy * sy, hz * szv)
+							local pv = cam:WorldToViewportPoint(wp)
+							if pv.Z > 0.1 then
+								front += 1
+								if pv.X < minX then minX = pv.X end
+								if pv.X > maxX then maxX = pv.X end
+								if pv.Y < minY then minY = pv.Y end
+								if pv.Y > maxY then maxY = pv.Y end
+							end
+						end
+					end
+				end
+				local onScreen = front > 0 and maxX > minX and maxY > minY
+				if onScreen then
+					local bw, bh = maxX - minX + 6, maxY - minY + 6
+					minX -= 3; minY -= 3
+					if bw < 10 then local cx = (minX + maxX) * 0.5 minX = cx - 5 bw = 10 end
+					if bh < 10 then local cy = (minY + maxY) * 0.5 minY = cy - 5 bh = 10 end
+					local x, y = minX, minY
+					local x2, y2 = x + bw, y + bh
+					if x2 < -50 or x > vp.X + 50 or y2 < -50 or y > vp.Y + 50 then
+						onScreen = false
+					end
+					if onScreen then
+						sc.hideAll()
+						sc.root = root
+						local a = math.clamp(0.25 + fade * 0.75, 0, 1) * op
+						-- native highlight
+						if sc.hl then
+							local hlOn = cfg.ShowHighlight ~= false and (root:IsA("BasePart") or root:IsA("Model"))
+							if hlOn then
+								pcall(function()
+									sc.hl.Adornee = root
+									sc.hl.FillColor = col
+									sc.hl.OutlineColor = col:Lerp(Color3.new(1, 1, 1), 0.22)
+									sc.hl.FillTransparency = math.clamp(1 - fade * 0.32, 0, 1)
+									sc.hl.OutlineTransparency = math.clamp(1 - fade * 0.95, 0, 1)
+									sc.hl.Enabled = true
+								end)
+							end
+						end
+						evis(sc.fill, true)
+						esv(sc.fill, "Position", u2(x, y))
+						esv(sc.fill, "Size", u2(bw, bh))
+						esv(sc.fill, "BackgroundColor3", col)
+						esv(sc.fill, "BackgroundTransparency", 1 - a * 0.11)
+						evis(sc.box, true); evis(sc.shadow, true)
+						esv(sc.box, "Position", u2(x, y))
+						esv(sc.box, "Size", u2(bw, bh))
+						esv(sc.boxStroke, "Color", col)
+						esv(sc.boxStroke, "Thickness", 1)
+						esv(sc.boxStroke, "Transparency", 1 - a * 0.55)
+						esv(sc.shadow, "Position", u2(x, y))
+						esv(sc.shadow, "Size", u2(bw, bh))
+						esv(sc.shadowStroke, "Thickness", 3)
+						esv(sc.shadowStroke, "Transparency", 1 - a * 0.25)
+						local clen = math.clamp(math.min(bw, bh) * 0.24, 5, 16)
+						for i = 1, 8 do
+							local l = sc.corners[i]
+							evis(l, true)
+							local px, py, sw, sh
+							if i == 1 then px, py, sw, sh = x, y, clen, 2
+							elseif i == 2 then px, py, sw, sh = x, y, 2, clen
+							elseif i == 3 then px, py, sw, sh = x2 - clen, y, clen, 2
+							elseif i == 4 then px, py, sw, sh = x2 - 2, y, 2, clen
+							elseif i == 5 then px, py, sw, sh = x, y2 - 2, clen, 2
+							elseif i == 6 then px, py, sw, sh = x, y2 - clen, 2, clen
+							elseif i == 7 then px, py, sw, sh = x2 - clen, y2 - 2, clen, 2
+							else px, py, sw, sh = x2 - 2, y2 - clen, 2, clen end
+							esv(l, "Position", u2(px, py))
+							esv(l, "Size", u2(sw, sh))
+							esv(l, "BackgroundColor3", col)
+							esv(l, "BackgroundTransparency", 1 - a * 0.96)
+						end
+						local showName = cfg.ShowNames ~= false
+						evis(sc.name, showName)
+						if showName then
+							esv(sc.name, "Position", u2(x + bw * 0.5, y - 11))
+							esv(sc.name, "Size", u2(280, 18))
+							esv(sc.name, "TextSize", 14)
+							esv(sc.name, "Text", c.label)
+							esv(sc.name, "TextColor3", Color3.new(1, 1, 1):Lerp(col, 0.35))
+							esv(sc.name, "TextTransparency", 1 - a)
+							esv(sc.name, "TextStrokeTransparency", 1 - a * 0.82)
+						end
+						local showDist = cfg.ShowDistance ~= false
+						evis(sc.dist, showDist)
+						if showDist then
+							esv(sc.dist, "Position", u2(x + bw * 0.5, y2 + 10))
+							esv(sc.dist, "Size", u2(140, 16))
+							esv(sc.dist, "TextSize", 12)
+							esv(sc.dist, "Text", c.kind == "search" and string.format("%dm", math.floor(dist + 0.5)) or string.format("%dm · %d%%", math.floor(dist + 0.5), c.score))
+							esv(sc.dist, "TextColor3", Color3.fromRGB(225, 231, 244))
+							esv(sc.dist, "TextTransparency", 1 - a * 0.92)
+							esv(sc.dist, "TextStrokeTransparency", 1 - a * 0.78)
+						end
+						evis(sc.arrow, false)
+						return
+					end
+				end
+				-- offscreen arrow
+				sc.hideAll()
+				if allowArrow == false then return end
+				sc.root = root
+				local hv = cam:WorldToViewportPoint(center)
+				local dir = Vector2.new(hv.X - vp.X / 2, hv.Y - vp.Y / 2)
+				if hv.Z < 0 then dir = -dir end
+				if dir.Magnitude < 0.001 then dir = Vector2.new(0, 1) end
+				local u = dir.Unit
+				local sx = (vp.X / 2 - 30) / math.max(math.abs(u.X), 1e-4)
+				local sy = (vp.Y / 2 - 30) / math.max(math.abs(u.Y), 1e-4)
+				local s = math.min(sx, sy)
+				local px, py = vp.X / 2 + u.X * s, vp.Y / 2 + u.Y * s
+				evis(sc.arrow, true)
+				esv(sc.arrow, "Position", u2(px, py))
+				esv(sc.arrow, "Rotation", math.deg(math.atan2(u.Y, u.X)) + 90)
+				esv(sc.arrow, "TextColor3", col)
+				esv(sc.arrow, "TextTransparency", 1 - math.clamp(0.45 + fade * 0.5, 0, 1))
+				esv(sc.arrow, "TextStrokeTransparency", 0.35)
+				if cfg.ShowDistance ~= false then
+					evis(sc.dist, true)
+					esv(sc.dist, "Position", u2(px, py + 18))
+					esv(sc.dist, "Size", u2(140, 16))
+					esv(sc.dist, "TextSize", 11)
+					esv(sc.dist, "Text", string.format("%dm", math.floor(dist + 0.5)))
+					esv(sc.dist, "TextColor3", Color3.fromRGB(235, 238, 248))
+					esv(sc.dist, "TextTransparency", 0.25)
+					esv(sc.dist, "TextStrokeTransparency", 0.4)
+				end
+			end
+
+			local function renderAll()
+				local cam = workspace.CurrentCamera
+				if not cam then return end
+				local vp = cam.ViewportSize
+				local camPos = cam.CFrame.Position
+				local cfg = state.config
+				local list = getActiveList(camPos)
+				-- 高分优先，搜索容器按距离就近；限制最多 24 个
+				local shown = 0
+				local nearestSearchShown = false
+				for i = 1, #list do
+					if shown >= 24 then break end
+					local c = list[i]
+					shown += 1
+					local sc = scenes[shown]
+					if not sc then sc = makeScene() scenes[shown] = sc end
+					local allowArrow = true
+					if c.kind == "search" then
+						if nearestSearchShown then allowArrow = false else nearestSearchShown = true end
+					end
+					updateScene(sc, c, cam, vp, camPos, cfg, allowArrow)
+				end
+				for i = shown + 1, #scenes do
+					scenes[i].hideAll()
+				end
+				state.shown = shown
+			end
+
+			local function cleanup()
+				local s = state
+				s.enabled = false
+				s.gen = s.gen + 1
+				if s.cleanup == cleanup then s.cleanup = nil end
+				pcall(function() RunService:UnbindFromRenderStep(renderConnName) end)
+				for _, sc in ipairs(scenes or {}) do
+					local ok, err = pcall(sc.destroy)
+					if not ok then s.lastError = tostring(err) end
+				end
+				scenes = {}
+				if rootGui then pcall(function() rootGui:Destroy() end) rootGui = nil end
+				if hlFolder then pcall(function() hlFolder:Destroy() end) hlFolder = nil end
+				s.candidates = {}
+				s.candidateCount = 0
+				s.shown = 0
+			end
+			state.cleanup = cleanup
+
+			local function start()
+				if state.enabled then cleanup() end
+				local oldSearch = getgenv and getgenv().__WU_SEARCH_ESP
+				if type(oldSearch) == "table" and type(oldSearch.stop) == "function" then pcall(oldSearch.stop) end
+				state.enabled = true
+				state.gen = state.gen + 1
+				local gen = state.gen
+				state.candidates = {}
+				state.candidateCount = 0
+				state.lastError = nil
+				ensureGui()
+				RunService:BindToRenderStep(renderConnName, Enum.RenderPriority.Camera.Value + 3, function()
+					if not state.enabled or state.gen ~= gen then return end
+					local ok, err = pcall(renderAll)
+					if not ok then state.lastError = tostring(err) end
+				end)
+				task.spawn(function()
+					while state.enabled and state.gen == gen do
+						local t0 = os.clock()
+						local ok, res = pcall(scanOnce, gen)
+						if not ok then
+							state.lastError = tostring(res)
+						elseif res and state.enabled and state.gen == gen then
+							state.candidates = res
+							state.candidateCount = #res
+						elseif not state.enabled or state.gen ~= gen then
+							break
+						end
+						state.lastScanMs = math.floor((os.clock() - t0) * 1000 + 0.5)
+						task.wait(2.0)
+					end
+				end)
+			end
+			state.start = start
+			state.stop = cleanup
+			return state
+		end
+		local itemEsp = __wuItemEspModule()
+		reg({
+			id = "item_esp", name = "目标物品透视", category = "视觉",
+			desc = "通用目标物品 ESP：任务物品 / 高亮线索 / 拾取提示 / 可搜索柜子与篮子 / 柜内翻出符纸；自动适配语言与多地图过滤，默认严格模式不乱标",
+			config = {
+				MaxDistance = 1000, Strict = true, ShowSearch = true,
+			},
+			settings = {
+				{ key = "MaxDistance", type = "slider", text = "最大显示距离", min = 100, max = 5000, step = 50, default = 1000 },
+				{ key = "Strict", type = "toggle", text = "严格模式（不乱标）", default = true },
+				{ key = "ShowSearch", type = "toggle", text = "显示可搜索容器", default = true },
+			},
+			enable = function(f)
+				for k, v in pairs(f.Config or {}) do if itemEsp.config[k] ~= nil then itemEsp.config[k] = v end end
+				itemEsp.start()
+			end,
+			onConfig = function(f, k, v)
+				if itemEsp.config[k] ~= nil then itemEsp.config[k] = v end
+			end,
+			disable = function() itemEsp.stop() end,
+		})
+	end
 	reg({
 		id = "plr_target", name = "目标玩家", category = "实用工具", kind = "action", actionText = "刷新名单", quiet = true,
 		config = { Target = "（无）" },
@@ -4851,7 +6447,6 @@ do
 		{ "50. 合并核弹", "https://raw.githubusercontent.com/genduuu/Merge-A-Nuke/refs/heads/main/obfuscated_firebutton_mergenuke.lua" },
 		{ "51. +1龙卷风逃脱", "https://raw.githubusercontent.com/joustingmatch/Ouroboros/main/loader.lua" },
 		{ "52. 钓鱼", "https://api.jnkie.com/api/v1/luascripts/public/4fa5547b587b1f3110ad121fd9650a8256ed00c0c73ae49ecf07d2130a206125/download" },
-		{ "54. 巫的离开同盟自动刷", "https://raw.githubusercontent.com/Minions488/--script/refs/heads/main/runaways%E8%87%AA%E5%8A%A8%E9%80%9A%E5%85%B3" },
 		{ "57. 狂野西部", "https://gitlab.com/soluna-development/api/-/raw/main/src/scripts/The-Wild-West.lua" },
 	}
 	for i, row in ipairs(hubs) do
@@ -4934,7 +6529,6 @@ do
 		end })
 	game_({ id = "g_dontstop", name = "不要停下", url = BASE .. "%E4%B8%8D%E8%A6%81%E5%81%9C%E4%B8%8B%E6%BA%90%E7%A0%81.lua",
 		match = function() return Main.dontStopMatched == true end })
-	game_({ id = "g_runaways", name = "离开同盟自动刷", url = BASE .. "runaways%E8%87%AA%E5%8A%A8%E9%80%9A%E5%85%B3" })
 
 	-- 「不要停下」：通过 Roblox 分享链接解析 PlaceId/UniverseId（需执行器 request；失败则只能手动加载）
 	local SHARE = "7808634635c97749ac190a41e1b9caf3"
@@ -5544,7 +7138,7 @@ Main.langDict["zh"] = {
   ["@about"] = "欢迎使用 巫 script —— 一款面向 Roblox 的一体化辅助工具。界面基于 OasisUI 打造，支持 9 套主题以及字体、透明度、圆角、动画速度自由调节；所有功能模块默认关闭、按需开启，安全可控。",
   ["@features"] = "脚本内置 70+ 个功能，覆盖 11 大分类：基础功能、移动功能、视觉、趣味功能、战斗、自动化、实用工具、服务器、独立项目、游戏脚本与其他功能。带设置项的功能可展开调节参数。",
   ["@tips"] = "点击左侧白色长条展开界面，按窗口「-」键收回白条（RightShift 也可切换）。设置页可切换 9 套主题和字体（含像素字体），调整透明度、圆角与动画速度；配置自动保存到 WuScript 目录。",
-  ["@update"] = "2.7.5 更新：新增「anti kick（通用防踢）」板块——自动拦截本地 Kick / Shutdown / Destroy，监听断线原因与系统提示，可选防挂机与本地传送拦截；自动适配执行器能力，一键启用核心防护。",
+  ["@update"] = "2.8.3 更新：欢迎页「更新说明」新增「查看详细日志」按钮，可滚动查看历代版本更新日志；更早版本统一标注为「版本 Vx.x.x 为测试版，无更新日志」。保留 2.8.2 寻找点标签、2.8.1 AI 根模型 NPC 识别等全部功能。",
 }
 
 -- 设置页（OasisUI 自带文字）多语言：英文键 → 译文；en 直接用英文
@@ -5897,7 +7491,6 @@ Main.featDict["en"] = {
   ["力量随机生成"] = "Random Power",
   ["钓鱼大师"] = "Fishing Master",
   ["不要停下"] = "Don't Stop",
-  ["离开同盟自动刷"] = "Leave Alliance Auto",
 }
 Main.featDict["th"] = {
   ["表情动作"] = "ท่าทางและเต้น",
@@ -5990,7 +7583,6 @@ Main.featDict["th"] = {
   ["力量随机生成"] = "พลังสุ่ม",
   ["钓鱼大师"] = "เซียนตกปลา",
   ["不要停下"] = "อย่าหยุด",
-  ["离开同盟自动刷"] = "ออกจากพันธมิตรออโต้",
 }
 Main.featDict["vi"] = {
   ["表情动作"] = "Biểu cảm & nhảy",
@@ -6083,7 +7675,6 @@ Main.featDict["vi"] = {
   ["力量随机生成"] = "Sức mạnh ngẫu nhiên",
   ["钓鱼大师"] = "Bậc thầy câu cá",
   ["不要停下"] = "Đừng dừng lại",
-  ["离开同盟自动刷"] = "Tự động rời liên minh",
 }
 Main.featDict["ja"] = {
   ["表情动作"] = "エモート",
@@ -6176,7 +7767,6 @@ Main.featDict["ja"] = {
   ["力量随机生成"] = "ランダムな力",
   ["钓鱼大师"] = "釣りマスター",
   ["不要停下"] = "止まるな",
-  ["离开同盟自动刷"] = "同盟離脱自動",
 }
 Main.featDict["ko"] = {
   ["表情动作"] = "감정표현",
@@ -6269,7 +7859,6 @@ Main.featDict["ko"] = {
   ["力量随机生成"] = "랜덤 힘",
   ["钓鱼大师"] = "낚시 마스터",
   ["不要停下"] = "멈추지 마",
-  ["离开同盟自动刷"] = "동맹 탈퇴 자동",
 }
 Main.featDict["wy"] = {
   ["表情动作"] = "舞姿表情",
@@ -6362,7 +7951,6 @@ Main.featDict["wy"] = {
   ["力量随机生成"] = "力隨機生",
   ["钓鱼大师"] = "釣魚大師",
   ["不要停下"] = "勿停",
-  ["离开同盟自动刷"] = "離盟自動",
 }
 
 function Main.langName()
@@ -10481,12 +12069,171 @@ local function buildWelcomeLogo(parent)
 	return wrap
 end
 
+-- ---------- 2.8.3：历史版本更新日志 ----------
+Main.changelog = {
+	{ v = "v2.8.3", text = "欢迎页「更新说明」新增「查看详细日志」按钮，可滚动查看历代版本更新日志；更早版本统一标注为测试版无更新日志。" },
+	{ v = "v2.8.2", text = "物品透视里可搜索容器的 Search 标签改为「寻找点」（英文环境同样显示为寻找点）。" },
+	{ v = "v2.8.1", text = "NPC 透视新增 AI 根模型识别：支持无 Humanoid 的顶置 Model + 状态/动画属性（State/Anim/Busy/Travel/Maw 等）+ 单 Root 部件 + 蒙皮骨骼视觉模型（如 S.S. WILLIE 的 Mickey），按 Root 包围盒正常出框显示，不误标船体与家具。" },
+	{ v = "v2.8.0", text = "NPC 透视支持自定义骨架怪物：无 Humanoid / AnimationController 的模型（如 Teke Teke 等分段模型）按头/躯干/四肢解剖命名 + 独立放置 + 紧凑尺寸识别，兼容 Head/Torso 子模型作为根与包围盒投影，不误标地图建筑与家具。" },
+	{ v = "v2.7.9", text = "目标物品透视新增通用可搜索容器透视（search tab 标记 / Search·Rummage 提示 / 标签属性，自动贴合 Press·Cabinet 等柜子与篮子）与符纸 / Charm 多语言识别（柜内翻出或红框掉落即显示，自动排除货车装饰）；精简视觉页：启用透视只保留距离 / 玩家 / NPC / 队友检测 / 模型高亮，目标物品透视只保留距离 / 严格模式 / 可搜索容器，其余细节固定默认，移除重复的显示装备与骨骼透视开关。" },
+	{ v = "v2.7.8", text = "目标物品透视多地图适配：过滤门框 / 门卡读卡器 / 证据板 / 书架 / 家具装饰与场景词条；修复隐藏副本、挂件小部件与战利品抽屉误标，默认严格模式只保留真正可拾取目标。" },
+	{ v = "v2.7.7", text = "目标物品透视增强：读取任务栏物品词条与进度，自动识别游戏语言并本地化标签 / 名称（多语言概念词库 + 动态任务词匹配），修复抽屉 / 容器内物品识别，排除合成台、已收集部件与结构装饰误标。" },
+	{ v = "v2.7.6", text = "新增目标物品透视：通用目标物品 ESP（任务文本辅助 / 高亮线索 / 拾取提示 / 标签属性 / 严格词边界，默认严格不乱标）。" },
+	{ v = "v2.7.5", text = "新增 anti kick（通用防踢）：自动拦截本地 Kick / Shutdown / Destroy，监听断线原因与系统提示；可选防挂机、本地传送拦截；自动适配执行器能力。" },
+	{ v = "v2.7.4", text = "ESP 新增模型高亮（Highlight 贴合模型轮廓，跟随距离渐变与开关）；NPC 透视重写为通用识别（Humanoid / AnimationController / 标签，Root 自适应）并用模型真实包围盒对齐；支持无限血量显示 ∞。" },
+	{ v = "v2.7.3", text = "版本 v2.7.3 为测试版，无更新日志。" },
+	{ v = "v2.7.2", text = "版本 v2.7.2 为测试版，无更新日志。" },
+	{ v = "v2.7.1", text = "版本 v2.7.1 为测试版，无更新日志。" },
+	{ v = "v2.7.0", text = "新增趣味功能分类与一批辅助功能；修复状态小球、启动弹窗、画面模糊等问题。" },
+	{ v = "v2.6.3", text = "欢迎页置顶并默认打开（上文字 → 中 Logo → 下更新说明与联系方式）；主题完全跟随 OasisUI；9 个主题名汉化；字体下拉修复；独立开窗音 / 开关音 / 点击音；新增「我的」页签（3D 形象 / 我的资料 / 好友）。" },
+	{ v = "v2.6.2", text = "版本 v2.6.2 为测试版，无更新日志。" },
+	{ v = "更早版本", text = "版本 Vx.x.x 为测试版，无更新日志。" },
+}
+
+function Main.openChangelog()
+	if Main.changelogGui then pcall(function() Main.changelogGui:Destroy() end) Main.changelogGui = nil end
+	local sg = new("ScreenGui", { Name = "WuChangelog", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 3100 })
+	pcall(function() if syn and syn.protect_gui then syn.protect_gui(sg) end end)
+	sg.Parent = UI.guiParent()
+	Main.changelogGui = sg
+	local dim, card
+	local closing = false
+	local function close()
+		if closing then return end
+		closing = true
+		if Main.changelogGui == sg then Main.changelogGui = nil end
+		Main.dialogOut(dim, card, function() pcall(function() sg:Destroy() end) end)
+	end
+	dim = new("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 0.45,
+		BorderSizePixel = 0,
+		Text = "",
+		AutoButtonColor = false,
+		Parent = sg,
+	})
+	dim.MouseButton1Click:Connect(function() playClickSfx() close() end)
+	local vp = (WS.CurrentCamera and WS.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+	local cardW = math.min(360, math.floor(vp.X * 0.88))
+	local cardH = math.min(480, math.floor(vp.Y * 0.8))
+	card = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(cardW, cardH),
+		BackgroundColor3 = RGB(20, 22, 34),
+		BackgroundTransparency = 0.06,
+		BorderSizePixel = 0,
+		Active = true,
+		Parent = sg,
+	})
+	corner(card, 14)
+	new("UIStroke", { Color = Color3.new(1, 1, 1), Transparency = 0.78, Thickness = 1 }, card)
+	new("UIPadding", { PaddingTop = UDim.new(0, 14), PaddingBottom = UDim.new(0, 12), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14) }, card)
+	new("TextLabel", {
+		Size = UDim2.new(1, -30, 0, 22),
+		Position = UDim2.new(0, 0, 0, 0),
+		BackgroundTransparency = 1,
+		Text = Main.tr("版本更新日志"),
+		TextColor3 = RGB(240, 242, 250),
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = card,
+	})
+	local closeBtn = new("TextButton", {
+		Size = UDim2.fromOffset(26, 26),
+		Position = UDim2.new(1, -26, 0, -2),
+		BackgroundTransparency = 1,
+		Text = "×",
+		TextColor3 = RGB(200, 206, 224),
+		Font = Enum.Font.GothamBold,
+		TextSize = 18,
+		AutoButtonColor = false,
+		Parent = card,
+	})
+	closeBtn.MouseButton1Click:Connect(function() playClickSfx() close() end)
+	local scrollH = math.max(120, cardH - 28 - 26 - 38)
+	local scroll = new("ScrollingFrame", {
+		Position = UDim2.new(0, 0, 0, 28),
+		Size = UDim2.new(1, 0, 0, scrollH),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = RGB(150, 160, 200),
+		ScrollBarImageTransparency = 0.35,
+		ClipsDescendants = true,
+		Active = true,
+		Parent = card,
+	})
+	new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 8) }, scroll)
+	for i, entry in ipairs(Main.changelog) do
+		local row = new("Frame", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundColor3 = RGB(255, 255, 255),
+			BackgroundTransparency = 0.94,
+			BorderSizePixel = 0,
+			LayoutOrder = i,
+			Parent = scroll,
+		})
+		corner(row, 8)
+		new("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, row)
+		new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, row)
+		new("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = entry.v,
+			TextColor3 = RGB(150, 180, 255),
+			Font = Enum.Font.GothamBold,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			LayoutOrder = 1,
+			Parent = row,
+		})
+		new("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = entry.text,
+			TextColor3 = RGB(220, 226, 240),
+			Font = Enum.Font.GothamMedium,
+			TextSize = 12,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			LayoutOrder = 2,
+			Parent = row,
+		})
+	end
+	local closeRow = new("TextButton", {
+		Position = UDim2.new(0, 0, 1, -34),
+		Size = UDim2.new(1, 0, 0, 28),
+		BackgroundColor3 = RGB(120, 150, 255),
+		BackgroundTransparency = 0.75,
+		BorderSizePixel = 0,
+		Text = Main.tr("关闭"),
+		TextColor3 = RGB(240, 242, 250),
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		AutoButtonColor = false,
+		Parent = card,
+	})
+	corner(closeRow, 8)
+	closeRow.MouseButton1Click:Connect(function() playClickSfx() close() end)
+	Main.dialogIn(dim, card)
+end
+
 -- ---------- 2.6.3：欢迎页（侧栏最上方、默认打开；单列：上方介绍 → 中间 Logo → 下方更新说明与联系方式） ----------
 Main.welcomeText = {
 	about = "欢迎使用 巫 script —— 一款面向 Roblox 的一体化辅助工具。界面基于 OasisUI 打造，支持 9 套主题以及字体、透明度、圆角、动画速度自由调节；所有功能模块默认关闭、按需开启，安全可控。\n本版由 wu 维护，持续修复问题并打磨细节。如果你在使用过程中遇到问题，或者有想要的新功能、新建议，欢迎随时通过下方的联系方式找到作者。",
 	features = "脚本内置 70+ 个功能，覆盖 11 大分类：基础功能、移动功能、视觉、趣味功能、战斗、自动化、实用工具、服务器、独立项目、游戏脚本与其他功能。带设置项的功能可展开调节参数。",
 	tips = "按 RightShift 可以随时显示或隐藏主窗口，也可以点击屏幕上的悬浮球打开界面。设置页里可以一键切换 9 套主题——蓝宝石、黑曜石、午夜蓝、深海、翡翠、琥珀、绯红、玫瑰、纸白，还能选择 Nunito 等字体，调整窗口透明度、圆角与动画速度。\n界面配置会自动保存到 WuScript 目录，下次启动自动恢复；「关于」页可以一键启动或停止全部功能、重置卡密与卸载脚本。首次使用需要输入卡密，验证通过后会自动记住，无需重复输入。",
-	update = "2.7.5 更新：新增「anti kick（通用防踢）」板块——自动拦截本地 Kick / Shutdown / Destroy，监听断线原因与系统提示，可选防挂机与本地传送拦截；自动适配执行器能力，默认一键启用核心防护。",
+	update = "2.8.3 更新：欢迎页「更新说明」新增「查看详细日志」按钮，可滚动查看历代版本更新日志；更早版本统一标注为「版本 Vx.x.x 为测试版，无更新日志」。保留 2.8.2 寻找点标签、2.8.1 AI 根模型 NPC 识别等全部功能。",
 }
 
 function Main.buildWelcome(window)
@@ -10514,7 +12261,11 @@ function Main.buildWelcome(window)
 	-- 下方：更新说明
 	local upd = tab:Section({ Title = Main.tr("更新说明"), Icon = "scroll-text" })
 	Main.langReg("更新说明", function(t) upd:SetTitle(t) end)
-	para(upd, "2.7.5 更新", "@update")
+	para(upd, "2.8.3 更新", "@update")
+	upd:Button({ Title = Main.tr("查看详细日志"), Icon = "scroll-text", Callback = function()
+		playClickSfx()
+		Main.openChangelog()
+	end })
 
 	-- 下方：联系方式（作者 / QQ / Roblox 账号 + 复制按钮）
 	local contact = tab:Section({ Title = Main.tr("联系方式"), Icon = "message-circle" })
