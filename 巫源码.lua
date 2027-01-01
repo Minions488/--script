@@ -404,174 +404,289 @@ return u,w
 end
 local u={}
 do
-local w,x=false,0
-local y={}
-local function weak()return setmetatable({},{__mode="k"})end
-local z,A,B
-local C={ParticleEmitter=true,Trail=true,Beam=true,Smoke=true,Fire=true,Sparkles=true}
-local D={BloomEffect=true,BlurEffect=true,SunRaysEffect=true,DepthOfFieldEffect=true}
-local E={Decal=true,Texture=true}
-local F={Neon=true,Glass=true,ForceField=true}
-local G={"ColorMap","NormalMap","MetalnessMap","RoughnessMap"}
-local function reset()
-z={tex=weak(),mesh=weak(),part=weak(),sa=weak(),fx=weak(),post=weak(),env={}}
-A={tex=0,mesh=0,part=0,fx=0,sa=0,post=0,env=0}
-B=weak()
+local w=60
+local x,y=900,420
+local z={
+ParticleEmitter=true,Beam=true,Trail=true,Fire=true,Smoke=true,Sparkles=true,
+Highlight=true,BillboardGui=true,SurfaceGui=true,Decal=true,Texture=true,
+PointLight=true,SpotLight=true,SurfaceLight=true,
+}
+local A,B,C=nil,{},0
+local D,E,F,G={},{},{},{}
+local H,I={},{}
+local J,K=0,0
+local L,M
+local function anchorOf(N)
+if N:IsA("BillboardGui")or N:IsA("SurfaceGui")then
+local O=N.Adornee
+if O and(O:IsA("BasePart")or O:IsA("Attachment")or O:IsA("Model"))then return O end
+elseif N:IsA("Highlight")then
+local O=N.Adornee
+if O then
+if O:IsA("BasePart")or O:IsA("Attachment")then return O end
+if O:IsA("Model")then return O.PrimaryPart or O:FindFirstChildWhichIsA("BasePart")or O end
 end
-reset()
-u.stats=A
-local function protectedParent(H)
-if not H or H==h then return false end
-local I=B[H]
-if I~=nil then return I end
-local J=false
-local K=H
-for L=1,8 do
-if not K or K==h then break end
-if K:IsA("Model")and K:FindFirstChildOfClass("Humanoid")then J=true break end
-K=K.Parent
+elseif N:IsA("Decal")or N:IsA("Texture")then
+local O=N.Parent
+if O and O:IsA("BasePart")then return O end
 end
-B[H]=J
-return J
+local O=N.Parent
+while O and O~=h do
+if O:IsA("BasePart")or O:IsA("Attachment")then return O end
+O=O.Parent
 end
-local function postOff(H)
-if D[H.ClassName]and z.post[H]==nil and string.sub(H.Name,1,2)~="Wu"then
-local I,J=pcall(function()return H.Enabled end)
-if I and J then
-z.post[H]=true
-pcall(function()H.Enabled=false end)
-A.post=A.post+1
+return nil
 end
-end
-end
-local function register(H)
-local I=H.ClassName
-if E[I]then
-if z.tex[H]==nil and H.Name~="face"and not protectedParent(H.Parent)then
-local J=H.Texture
-if J~=""then z.tex[H]=J H.Texture=""A.tex=A.tex+1 end
-end
-elseif C[I]then
-if z.fx[H]==nil and not protectedParent(H.Parent)and H.Enabled then
-z.fx[H]=true
-H.Enabled=false
-A.fx=A.fx+1
-end
-elseif I=="SurfaceAppearance"then
-if z.sa[H]==nil and not protectedParent(H.Parent)then
-local J={}
-for K,L in ipairs(G)do
-local M,N=pcall(function()return H[L]end)
-if M and N and N~=""then
-J[L]=N
-pcall(function()H[L]=""end)
+local function register(N)
+if N:IsA("BasePart")then
+if E[N]or N.ClassName=="Terrain"then return end
+D[#D+1]=N
+E[N]=#D
+elseif z[N.ClassName]then
+if G[N]or string.sub(N.Name,1,2)=="Wu"then return end
+local O=anchorOf(N)
+if not O then return end
+F[#F+1]={c=N,a=O}
+G[N]=#F
 end
 end
-z.sa[H]=J
-A.sa=A.sa+1
+local function isWorldGui(N)
+return N:IsA("BillboardGui")or N:IsA("SurfaceGui")or N:IsA("Highlight")
 end
-elseif I=="Terrain"then
-return
-elseif H:IsA("BasePart")then
-if protectedParent(H.Parent)then return end
-if I=="MeshPart"and z.mesh[H]==nil then
-local J=H.TextureID
-if J~=""then z.mesh[H]=J H.TextureID=""A.mesh=A.mesh+1 end
+local function restorePart(N)
+local O=H[N]
+if O==nil then return end
+H[N]=nil
+pcall(function()N.LocalTransparencyModifier=O end)
 end
-if z.part[H]==nil then
-local J=H.Material
-if not F[J.Name]and(J~=Enum.Material.SmoothPlastic or H.Reflectance>0 or H.CastShadow)then
-z.part[H]={J,H.Reflectance,H.CastShadow}
-H.Material=Enum.Material.SmoothPlastic
-H.Reflectance=0
-H.CastShadow=false
-A.part=A.part+1
-end
-end
-end
-end
-local function envPass()
-local H=game:GetService("Lighting")
-local I=z.env
-pcall(function()I.shadows=H.GlobalShadows;H.GlobalShadows=false;A.env=A.env+1 end)
-pcall(function()for J,K in ipairs(H:GetDescendants())do postOff(K)end end)
+local function restoreEffect(N)
+local O=I[N]
+if O==nil then return end
+I[N]=nil
 pcall(function()
-local J=h.CurrentCamera
-if J then for K,L in ipairs(J:GetChildren())do postOff(L)end end
-end)
-pcall(function()
-local J=h.Terrain
-I.terrain={J.Decoration,J.WaterWaveSize,J.WaterWaveSpeed,J.WaterReflectance}
-J.Decoration=false
-J.WaterWaveSize=0
-J.WaterWaveSpeed=0
-J.WaterReflectance=0
-A.env=A.env+1
-end)
-pcall(function()
-local J=settings().Rendering
-I.quality=J.QualityLevel
-J.QualityLevel=Enum.QualityLevel.Level01
-A.env=A.env+1
+if N:IsA("Decal")or N:IsA("Texture")then N.Transparency=O else N.Enabled=true end
 end)
 end
-function u.on(H)
-H=type(H)=="table"and H or{}
-if w then return end
-w=true
-x=x+1
-local I=x
-reset()
-u.stats=A
-envPass()
-local J=game:GetService("Lighting")
-y[#y+1]=h.DescendantAdded:Connect(function(K)
-if w and x==I then task.defer(function()pcall(register,K)end)end
+local function restoreEffects()
+for N in pairs(I)do restoreEffect(N)end
+end
+local function unregister(N)
+restorePart(N)
+restoreEffect(N)
+local O=E[N]
+if O then
+local P=D[#D]
+D[O],E[P]=P,O
+D[#D],E[N]=nil,nil
+end
+O=G[N]
+if O then
+local P=F[#F]
+F[O],G[P.c]=P,O
+F[#F],G[N]=nil,nil
+end
+end
+local function frustum()
+local N=h.CurrentCamera
+if not N then return nil end
+local O,P=N.CFrame,N.ViewportSize
+local Q=math.tan(math.rad(N.FieldOfView)*0.5)*1.08
+return{
+pos=O.Position,look=O.LookVector,right=O.RightVector,up=O.UpVector,
+tanV=Q,tanH=Q*P.X/math.max(P.Y,1),
+maxDist=tonumber(A.dist)or math.huge,
+}
+end
+local function shouldHide(N,O,P,Q,R,S)
+local T,U,V=N-R.pos.X,O-R.pos.Y,P-R.pos.Z
+local W=T*T+U*U+V*V
+if S and A.frustum and W>w*w then
+local X=T*R.look.X+U*R.look.Y+V*R.look.Z
+if X<-Q-1 then return true end
+if X>0 then
+local Y=T*R.right.X+U*R.right.Y+V*R.right.Z
+local Z=T*R.up.X+U*R.up.Y+V*R.up.Z
+if math.abs(Y)>X*R.tanH+Q or math.abs(Z)>X*R.tanV+Q then return true end
+end
+end
+local X=R.maxDist+Q
+return W>X*X
+end
+local function processPart(N,O,P,Q)
+if not N.Parent then return end
+if N.Transparency>=0.99 then restorePart(N)return end
+if(P and N:IsDescendantOf(P))or(Q and N:IsDescendantOf(Q))then return end
+local R,S=H[N],N.LocalTransparencyModifier
+if R==nil and S>0.01 then return end
+local T=N.Position
+if shouldHide(T.X,T.Y,T.Z,N.Size.Magnitude*0.5,O,false)then
+if R==nil then H[N]=S end
+N.LocalTransparencyModifier=1
+elseif R~=nil then
+restorePart(N)
+end
+end
+local function effectPosRadius(N)
+local O=N.a
+if not O or not O.Parent then
+O=anchorOf(N.c)
+N.a=O
+end
+if not O or not O.Parent then return nil end
+if O:IsA("BasePart")then
+local P=O.Position
+return P.X,P.Y,P.Z,O.Size.Magnitude*0.5+(N.c:IsA("Highlight")and 18 or 7),O
+elseif O:IsA("Attachment")then
+local P,Q=O.Parent,3
+if P and P:IsA("BasePart")then Q=P.Size.Magnitude*0.5 end
+local R=O.WorldPosition
+return R.X,R.Y,R.Z,Q+9,P
+elseif O:IsA("Model")then
+local P=O:GetPivot().Position
+return P.X,P.Y,P.Z,24,O
+end
+return nil
+end
+local function processEffect(N,O,P)
+local Q=N.c
+if not Q.Parent then return end
+local R,S,T,U,V=effectPosRadius(N)
+if not R then return end
+if P and V and(V==P or V:IsDescendantOf(P))then return end
+local W=I[Q]
+if Q:IsA("Decal")or Q:IsA("Texture")then
+local X=Q.Transparency
+if W==nil and X>=0.99 then return end
+if shouldHide(R,S,T,U,O,true)then
+if W==nil then I[Q]=X end
+Q.Transparency=1
+elseif W~=nil then
+restoreEffect(Q)
+end
+else
+if W==nil and not Q.Enabled then return end
+if shouldHide(R,S,T,U,O,true)then
+if W==nil then I[Q]=true end
+Q.Enabled=false
+elseif W~=nil then
+restoreEffect(Q)
+end
+end
+end
+local function frame()
+local N=frustum()
+if not N then return end
+local O,P=g.Character,h.CurrentCamera
+local Q=#D
+for R=1,math.min(x,Q)do
+J=J%Q+1
+processPart(D[J],N,O,P)
+end
+Q=#F
+if A.effects then
+for R=1,math.min(y,Q)do
+K=K%Q+1
+processEffect(F[K],N,O)
+end
+end
+end
+local function userSettings()
+local N
+pcall(function()N=UserSettings():GetService("UserGameSettings")end)
+return N
+end
+local function setQuality(N)
+if N==(L~=nil)then return end
+if N then
+local O={}
+pcall(function()O.level=settings().Rendering.QualityLevel end)
+pcall(function()settings().Rendering.QualityLevel=Enum.QualityLevel.Level01 end)
+pcall(function()O.saved=userSettings().SavedQualityLevel end)
+pcall(function()userSettings().SavedQualityLevel=Enum.SavedQualitySetting.QualityLevel1 end)
+pcall(function()O.shadows=f.GlobalShadows;f.GlobalShadows=false end)
+L=O
+else
+local O=L
+L=nil
+if O.level~=nil then pcall(function()settings().Rendering.QualityLevel=O.level end)end
+if O.saved~=nil then pcall(function()userSettings().SavedQualityLevel=O.saved end)end
+if O.shadows~=nil then pcall(function()f.GlobalShadows=O.shadows end)end
+end
+end
+local function setUncap(N)
+if N==(M~=nil)then return end
+if N then
+local O={}
+pcall(function()O.cap=getfpscap()end)
+pcall(function()local P=settings().Rendering;O.vsync=P.VSync;P.VSync=false end)
+pcall(function()local P=settings().Rendering;O.limit=P.FrameRateCap;P.FrameRateCap=240 end)
+pcall(function()setfpscap(240)end)
+pcall(function()setfflag("DFIntTaskSchedulerTargetFps","240")end)
+M=O
+else
+local O=M
+M=nil
+if O.vsync~=nil then pcall(function()settings().Rendering.VSync=O.vsync end)end
+if O.limit~=nil then pcall(function()settings().Rendering.FrameRateCap=O.limit end)end
+local P=r.byId.fpscap
+local Q=P and P.Enabled and P.Config.cap or O.cap or 60
+pcall(function()setfpscap(Q)end)
+pcall(function()setfflag("DFIntTaskSchedulerTargetFps",tostring(Q))end)
+end
+end
+function u.sync()
+if not A then return end
+setQuality(A.quality==true)
+setUncap(A.uncap==true)
+if not A.effects then restoreEffects()end
+end
+function u.on(N)
+if A then return end
+A=N
+C=C+1
+local O=C
+local P=(getgenv and getgenv())or _G
+if type(P.__WU_PERF_PATCH)=="table"and P.__WU_PERF_PATCH.cleanup then pcall(P.__WU_PERF_PATCH.cleanup)end
+local function added(Q)
+task.defer(function()
+if C==O and Q.Parent then pcall(register,Q)end
 end)
-y[#y+1]=J.DescendantAdded:Connect(function(K)
-if w and x==I then pcall(postOff,K)end
-end)
+end
+local Q=g:FindFirstChildOfClass("PlayerGui")
+B={
+h.DescendantAdded:Connect(added),
+h.DescendantRemoving:Connect(unregister),
+b.Heartbeat:Connect(frame),
+}
+if Q then
+table.insert(B,Q.DescendantAdded:Connect(function(R)if isWorldGui(R)then added(R)end end))
+table.insert(B,Q.DescendantRemoving:Connect(unregister))
+end
 task.spawn(function()
-local K=h:GetDescendants()
-for L=1,#K do
-if not w or x~=I then return end
-pcall(register,K[L])
-if L%500==0 then task.wait()end
+local function scan(R,S)
+for T,U in ipairs(R:GetDescendants())do
+if C~=O then return end
+if not S or S(U)then pcall(register,U)end
+if T%1000==0 then task.wait()end
 end
-if H.onDone and w and x==I then pcall(H.onDone,A)end
+end
+scan(h)
+if Q then scan(Q,isWorldGui)end
 end)
+u.sync()
 end
 function u.off()
-if not w then return"FPS 优化已关闭"end
-w=false
-x=x+1
-for H,I in ipairs(y)do pcall(function()I:Disconnect()end)end
-y={}
-local H=0
-for I,J in pairs(z.tex)do pcall(function()I.Texture=J H=H+1 end)end
-for I,J in pairs(z.mesh)do pcall(function()I.TextureID=J end)end
-for I,J in pairs(z.part)do
-pcall(function()I.Material=J[1];I.Reflectance=J[2];I.CastShadow=J[3];H=H+1 end)
+if not A then return end
+C=C+1
+for N,O in ipairs(B)do pcall(function()O:Disconnect()end)end
+B={}
+for N in pairs(H)do restorePart(N)end
+restoreEffects()
+setQuality(false)
+setUncap(false)
+D,E,F,G,J,K={},{},{},{},0,0
+A=nil
 end
-for I,J in pairs(z.sa)do
-for K,L in pairs(J)do pcall(function()I[K]=L end)end
-end
-for I in pairs(z.fx)do pcall(function()I.Enabled=true;H=H+1 end)end
-for I in pairs(z.post)do pcall(function()I.Enabled=true end)end
-local I=z.env
-pcall(function()if I.shadows~=nil then game:GetService("Lighting").GlobalShadows=I.shadows end end)
-pcall(function()
-if I.terrain then
-local J=h.Terrain
-J.Decoration,J.WaterWaveSize,J.WaterWaveSpeed,J.WaterReflectance=I.terrain[1],I.terrain[2],I.terrain[3],I.terrain[4]
-end
-end)
-pcall(function()if I.quality then settings().Rendering.QualityLevel=I.quality end end)
-reset()
-u.stats=A
-return"FPS 优化已关闭，已恢复 "..H.." 项"
-end
-function u.enabled()return w end
 end
 local function onChar(w,x)
 w.maid:Give(g.CharacterAdded:Connect(function(y)task.wait(0.15)pcall(x,y)end))
@@ -1356,10 +1471,17 @@ onConfig=function(w)setfpscap(w.Config.cap)end,
 })
 reg({
 id="fpsboost",name="帧率优化",category="视觉",quick=true,
-enable=function(w)
-u.on({onDone=function(x)q.push("帧率优化",string.format("已处理：贴图 %d 特效 %d 材质 %d",x.tex,x.fx,x.part),"info",{silent=false})end})
-end,
-disable=function()q.push("帧率优化",u.off(),"info",{silent=true})end,
+config={frustum=true,effects=true,quality=true,uncap=true,dist="350"},
+settings={
+{type="toggle",key="frustum",text="特效/界面视野外裁剪"},
+{type="toggle",key="effects",text="特效/动态UI降载"},
+{type="toggle",key="quality",text="画质与阴影降低"},
+{type="toggle",key="uncap",text="解除帧率上限/垂直同步"},
+{type="choice",key="dist",text="渲染视距（格）",options={"120","200","350","500","800","1200","2000","无限"}},
+},
+enable=function(w)u.on(w.Config)end,
+disable=function()u.off()end,
+onConfig=function()u.sync()end,
 })
 local function hud(w,x,y)
 local z=new("TextLabel",{
